@@ -42,6 +42,7 @@ This retains the historic ChatGPT upload workflow while making the project maint
 ~~~text
 src/scratch_mcp/
   __init__.py
+  project_index.py
   __main__.py
   cli.py
   config.py
@@ -109,3 +110,19 @@ The layout is a direction, not a requirement to create empty modules. Extract co
 - Long-running tasks support cancellation, bounded output, and deadlines.
 - The single-file build must contain no duplicate hand-maintained implementation.
 - Modular and bundled distributions must run the same test suite.
+
+## First production extraction
+
+`src/scratch_mcp/project_index.py` now owns the semantic project-index
+algorithm used by project context, trace, script explanation, and impact
+analysis. It accepts a renderer factory as a dependency rather than importing
+the compatibility server, so the module remains independent of MCP
+registration and can be unit-tested directly.
+
+The legacy server keeps its existing `_build_project_index()` entry point.
+When the modular package is available, that entry point delegates to the
+extracted implementation; its previous in-file implementation remains as a
+compatibility fallback for users who run the legacy script without the
+repository's `src/` tree. The portable single-file builder embeds the new
+module as well. Regression tests compare the extracted and fallback outputs
+against the same project data.
