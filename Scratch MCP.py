@@ -8288,22 +8288,30 @@ def _impl_project_edit_impl(
         source = ensure_file_path(path)
         if not source.is_file():
             raise FileNotFoundError(source)
-        work_dir = tempfile.mkdtemp(prefix="scratch-mcp-edit-")
-        staged = pathlib.Path(work_dir) / source.name
-        shutil.copy2(source, staged)
-        txid = transaction_id or gen_id(12)
-        session = {
-            "transaction_id": txid, "original_path": str(source.resolve()), "staged_path": str(staged),
-            "work_dir": work_dir, "base_fingerprint": _project_fingerprint(str(source)),
-            "created": time.time(), "updated": time.time(), "applied": [], "lock": threading.RLock(),
-        }
-        with _EDIT_SESSIONS_LOCK:
-            if txid in _EDIT_SESSIONS:
-                _edit_cleanup(session)
-                raise ValueError(f"transaction_id '{txid}' already exists.")
-            _EDIT_SESSIONS[txid] = session
-        _, archive, idx, _ = _get_project_index(str(staged))
-        return {"transaction_id": txid, "status": "open", "base_fingerprint": session["base_fingerprint"], "project": pathlib.Path(path).name, "counts": idx["counts"], "archive_bytes": archive["file_size"]}
+        # Stage beside the authorized source project so strict workspace mode
+        # also authorizes every intermediate read/write in this transaction.
+        work_dir = tempfile.mkdtemp(prefix=".scratch-mcp-edit-", dir=str(source.parent))
+        try:
+            staged = pathlib.Path(work_dir) / source.name
+            shutil.copy2(source, staged)
+            base_fingerprint = _project_fingerprint(str(source))
+            # Finish all fallible initialization before publishing the session.
+            _, archive, idx, _ = _get_project_index(str(staged))
+            txid = transaction_id or gen_id(12)
+            session = {
+                "transaction_id": txid, "original_path": str(source.resolve()), "staged_path": str(staged),
+                "work_dir": work_dir, "base_fingerprint": base_fingerprint,
+                "created": time.time(), "updated": time.time(), "applied": [], "lock": threading.RLock(),
+            }
+            with _EDIT_SESSIONS_LOCK:
+                if txid in _EDIT_SESSIONS:
+                    raise ValueError(f"transaction_id '{txid}' already exists.")
+                _EDIT_SESSIONS[txid] = session
+            return {"transaction_id": txid, "status": "open", "base_fingerprint": base_fingerprint, "project": source.name, "counts": idx["counts"], "archive_bytes": archive["file_size"]}
+        except Exception:
+            # Covers copy, fingerprint, index, and duplicate-ID failures.
+            _edit_cleanup({"work_dir": work_dir})
+            raise
 
     if not transaction_id:
         raise ValueError("transaction_id is required for this action.")
