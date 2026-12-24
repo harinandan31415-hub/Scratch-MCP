@@ -1,0 +1,111 @@
+# Architecture
+
+## Source of truth
+
+The maintained implementation will be a modular Python package under src/scratch_mcp/. A build step will generate the portable single-file distribution. The single-file artifact exists for constrained upload workflows; it is not the architecture and must not be hand-edited.
+
+This retains the historic ChatGPT upload workflow while making the project maintainable and testable.
+
+## Proposed layers
+
+### 1. Public MCP interface
+- Tool/resource registration and schemas.
+- Consistent response envelopes and error translation.
+- AI-facing workflow guides and capability discovery.
+- No business logic or direct file manipulation.
+
+### 2. Application services
+- Project lifecycle, editing transactions, validation, asset operations, runtime sessions, diagnostics, and packaging.
+- Coordinates authorization, previews, tests, and commits.
+- Uses typed domain objects and explicit compatibility profiles.
+
+### 3. Domain model
+- Project, target, script, block, field, input, mutation, asset, symbol, monitor, extension, and runtime configuration models.
+- Stable IDs and symbol resolution.
+- Versioned schemas for Scratch/TurboWarp/PenguinMod differences.
+- Unknown fields and raw archive members retained as opaque data unless intentionally changed.
+
+### 4. Adapters
+- SB3/PMP/.sprite3 ZIP readers and writers.
+- Scratch VM, TurboWarp VM, and PenguinMod VM adapters.
+- SVG, raster image, audio, font, and packaging adapters.
+- Optional editor/browser adapter only for workflows that cannot be accomplished safely through project formats or runtime APIs.
+
+### 5. Security and platform services
+- Central path policy and capability authorization.
+- Resource budgets and cancellation/timeouts.
+- Process isolation and network policy.
+- Atomic writes, locks, backups, checkpoints, cache invalidation, and structured audit logs.
+
+## Suggested package layout
+
+~~~text
+src/scratch_mcp/
+  __init__.py
+  __main__.py
+  cli.py
+  config.py
+  errors.py
+  security/
+    paths.py
+    permissions.py
+    budgets.py
+    network.py
+    process.py
+  formats/
+    zip_archive.py
+    sb3.py
+    pmp.py
+    sprite3.py
+    schemas/
+  domain/
+    project.py
+    targets.py
+    blocks.py
+    symbols.py
+    assets.py
+    capabilities.py
+  services/
+    project_service.py
+    editing_service.py
+    validation_service.py
+    refactor_service.py
+    context_service.py
+    asset_service.py
+    test_service.py
+  adapters/
+    scratch_vm.py
+    turbowarp_vm.py
+    penguinmod_vm.py
+    node_sidecar.py
+    svg.py
+    raster.py
+    audio.py
+    packager.py
+  tools/
+    project_tools.py
+    block_tools.py
+    asset_tools.py
+    runtime_tools.py
+    analysis_tools.py
+    resource_tools.py
+  testing/
+    fixtures/
+    conformance/
+tests/
+docs/
+~~~
+
+The layout is a direction, not a requirement to create empty modules. Extract cohesive, testable units incrementally.
+
+## Critical architectural rules
+
+- Tools call services; services call adapters. Lower layers never import the MCP SDK.
+- One project repository/store owns serialization, locking, atomic persistence, and cache invalidation.
+- No direct project write may bypass the transaction/persistence policy.
+- The same validation and authorization rules apply to direct tools and batch/transaction tools.
+- Runtime sessions are explicit objects scoped to a client and project; no shared implicit global VM.
+- Every runtime adapter declares supported operations and semantics.
+- Long-running tasks support cancellation, bounded output, and deadlines.
+- The single-file build must contain no duplicate hand-maintained implementation.
+- Modular and bundled distributions must run the same test suite.
