@@ -55,7 +55,7 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 ## Edit safety and recovery
 
 - Default to preview before committing broad or destructive changes.
-- Use transactions, optimistic concurrency, per-project locks, unique backups, and verified restore. Project-edit fingerprint verification and atomic replacement share one canonical-path lock; automatic and manual backup copies are created exclusively and SHA-256 verified before use.
+- Use transactions, optimistic concurrency, per-project locks, unique backups, and verified restore. Project-edit fingerprint verification and atomic replacement share one canonical-path lock; automatic and manual backup copies are created exclusively and SHA-256 verified before use. Project-edit fingerprint verification and atomic replacement share one canonical-path lock; automatic and manual backup copies are created exclusively and SHA-256 verified before use.
 - Keep original project bytes until the replacement has been written and verified.
 - Preserve unknown project fields and archive members.
 - Record a concise audit trail: project fingerprint, operation list, validation outcome, tests, backup, and commit result.

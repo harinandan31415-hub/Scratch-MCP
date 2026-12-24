@@ -1,4 +1,3 @@
-[object Object]
 ## 2026-12-24 — Strict-workspace transaction fix
 
 - Changed project_edit transaction staging to create its temporary work directory beside the already-authorized source project, keeping intermediate project reads inside the configured workspace.
@@ -13,7 +12,9 @@
 - Added backup collision and integrity coverage for automatic save backups and manually created checkpoints, including fixed-clock collisions and archive CRC verification.
 - Added a canonical-path lock registry using weak lock references and re-entrant per-project locks. The transaction's optimistic fingerprint check and atomic replacement now share one critical section; direct ProjectStore.save_atomic() writes acquire the same lock.
 - Replaced timestamp-only backup names with exclusive creation, microsecond UTC timestamps, UUID tokens, and SHA-256 verification of source/copy stability. Automatic saves and checkpoint creation share the helper.
-- CI validation is pending for the reliability commit; see the workflow run linked from the branch/PR before treating this change as validated.
+- Test-first commit 268b2fc triggered run 51619884065, which failed exactly the two new tests: the second transaction reached fingerprint verification concurrently, and timestamp-only backups reused the same filename. This confirmed both regressions before the fix.
+- Implementation commit 8c97367 passed push run 51620352226 and PR-synchronize run 51620361234. Both completed the full v5 workflow successfully: 85 unit tests passed, the v4 CLI/contract checks passed, the legacy self-test passed, and the deterministic portable bundle built and passed its self-test.
+- Validation was executed by GitHub Actions against the committed branch; no local checkout was available in this session.
 
 ## Next
 

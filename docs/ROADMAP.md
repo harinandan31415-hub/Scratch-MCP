@@ -21,16 +21,17 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Stage 1 — Correctness, data integrity, and security
 
-**Next engineering priority**
+**In progress — transaction commit integrity is covered; remaining security and isolation work is next.**
 
-- Fix project_edit staging under strict workspace mode; authorize and manage temporary workspaces centrally.
-- Ensure transaction initialization failure cannot leave registered sessions or temporary files behind.
-- Serialize commits per project. Perform optimistic fingerprint verification and replacement within the same per-project critical section.
-- Make backup names collision-resistant and verify backup contents.
-- Audit every path-bearing operation: source, output, import/export, backups, notes, checkpoints, temporary files, and sidecar runtime directories.
-- Replace model-controlled approval booleans for unsandboxed extensions with a genuine user authorization mechanism and persistent trust policy.
-- Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
-- Add adversarial, concurrent, interruption, rollback, and strict-mode integration tests.
+- [x] Fix project_edit staging under strict workspace mode; stage beside the authorized source and clean failed initialization.
+- [x] Ensure transaction initialization failure cannot leave registered sessions or temporary files behind.
+- [x] Serialize commits per project. Perform optimistic fingerprint verification and replacement within the same per-project critical section.
+- [x] Make automatic/manual backup names collision-resistant and verify copied bytes.
+- [x] Add focused strict-workspace, concurrent-commit, and backup-integrity regression tests.
+- [ ] Audit every path-bearing operation: source, output, import/export, backups, notes, checkpoints, temporary files, and sidecar runtime directories.
+- [ ] Replace model-controlled approval booleans for unsandboxed extensions with a genuine user authorization mechanism and persistent trust policy.
+- [ ] Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
+- [ ] Add the remaining adversarial, interruption, rollback, and cross-client integration tests.
 
 **Exit:** no known transaction data-loss race; workspace enforcement works for every file path; risky extension actions require real authorization; session isolation has tests.
 
