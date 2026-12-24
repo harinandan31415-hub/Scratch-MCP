@@ -60,6 +60,8 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=False):
                 status = LEGACY._impl_server_status()
         self.assertTrue(status["security_modules_available"])
+        self.assertTrue(status["archive_validation_available"])
+        self.assertTrue(status["extension_url_validation_available"])
         self.assertEqual(status["path_security"]["mode"], "strict")
         self.assertTrue(status["path_security"]["enforced"])
 
