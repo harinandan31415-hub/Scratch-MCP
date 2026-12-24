@@ -53,3 +53,21 @@ Custom extension URLs default to HTTPS. To deliberately permit plain HTTP
 extensions, set `SCRATCH_MCP_ALLOW_INSECURE_EXTENSION_HTTP=true`. This is
 separate from `allow_unsandboxed=true`, which is still required to register
 custom URL extensions.
+
+## Portable single-file build
+
+Run the standard-library build script from the repository root:
+
+```powershell
+python tools/build_single_file.py
+```
+
+The command generates `dist/Scratch MCP.py` and a matching
+`dist/Scratch MCP.manifest.json`. The generated Python file embeds the v5
+security package, so it can be copied and run without the repository's
+`src/` directory. The manifest records source/module hashes, the generated
+file hash, and the preserved 59-tool/7-resource contract.
+
+The build is deterministic: identical source files produce byte-for-byte
+identical output. The generated file still uses the separately installed MCP
+Python SDK for MCP transport, and optional Node.js runtimes remain external.
