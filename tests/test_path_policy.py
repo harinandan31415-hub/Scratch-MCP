@@ -3,9 +3,11 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 
 from scratch_mcp.security import PathPolicy, PathPolicyError
+from scratch_mcp.security.paths import path_policy_status, resolve_configured_path
 
 
 class PathPolicyTests(unittest.TestCase):
@@ -98,6 +100,45 @@ class PathPolicyTests(unittest.TestCase):
         outside_file = self.outside / "allowed.txt"
         outside_file.write_text("ok", encoding="utf-8")
         self.assertEqual(policy.authorize(outside_file, must_exist=True), outside_file)
+
+
+    def test_environment_legacy_mode_preserves_v4_resolution(self) -> None:
+        outside_file = self.outside / "legacy.txt"
+        outside_file.write_text("ok", encoding="utf-8")
+        with patch.dict(os.environ, {"SCRATCH_MCP_PATH_MODE": "legacy"}, clear=False):
+            os.environ.pop("SCRATCH_MCP_WORKSPACE_ROOTS", None)
+            self.assertEqual(resolve_configured_path(outside_file), outside_file)
+
+    def test_environment_strict_mode_authorizes_only_workspace(self) -> None:
+        inside = self.workspace / "inside.sb3"
+        inside.write_bytes(b"x")
+        env = {"SCRATCH_MCP_PATH_MODE": "strict", "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace)}
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(resolve_configured_path("inside.sb3"), inside)
+            with self.assertRaises(PathPolicyError):
+                resolve_configured_path(self.outside / "outside.sb3")
+
+    def test_environment_strict_mode_fails_without_roots(self) -> None:
+        with patch.dict(os.environ, {"SCRATCH_MCP_PATH_MODE": "strict"}, clear=False):
+            os.environ.pop("SCRATCH_MCP_WORKSPACE_ROOTS", None)
+            with self.assertRaises(PathPolicyError):
+                resolve_configured_path("project.sb3")
+
+    def test_environment_warn_mode_allows_escape_with_warning(self) -> None:
+        env = {"SCRATCH_MCP_PATH_MODE": "warn", "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace)}
+        with patch.dict(os.environ, env, clear=False), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = resolve_configured_path(self.outside / "legacy.sb3")
+        self.assertEqual(result, self.outside / "legacy.sb3")
+        self.assertTrue(caught)
+
+    def test_status_reports_effective_policy(self) -> None:
+        env = {"SCRATCH_MCP_PATH_MODE": "strict", "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace)}
+        with patch.dict(os.environ, env, clear=False):
+            status = path_policy_status()
+        self.assertEqual(status["mode"], "strict")
+        self.assertTrue(status["enforced"])
+        self.assertTrue(status["roots_valid"])
 
 
 if __name__ == "__main__":
