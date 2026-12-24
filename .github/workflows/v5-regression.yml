@@ -1,0 +1,64 @@
+name: v5 foundation regression
+
+on:
+  push:
+    branches:
+      - v5-foundation
+  pull_request:
+    branches:
+      - v5-foundation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  v4-regression:
+    name: v4 compatibility baseline (Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out v5-foundation
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Compile legacy and modular Python sources
+        run: |
+          python -m py_compile "Scratch MCP.py"
+          PYTHONPATH=src python -m py_compile src/scratch_mcp/__init__.py src/scratch_mcp/contracts.py tools/capture_v4_contracts.py tests/test_contracts.py
+
+      - name: Verify legacy CLI
+        run: |
+          python "Scratch MCP.py" --version
+          python "Scratch MCP.py" --list-tools > /tmp/v4-tool-names.txt
+          python "Scratch MCP.py" --list-resources > /tmp/v4-resource-uris.txt
+          test "$(wc -l < /tmp/v4-tool-names.txt)" -eq 59
+
+      - name: Capture v4 tool and resource contracts
+        run: |
+          mkdir -p artifacts/v4-baseline
+          PYTHONPATH=src python tools/capture_v4_contracts.py \
+            --source "Scratch MCP.py" \
+            --output artifacts/v4-baseline/v4-tool-contracts.json
+          cp /tmp/v4-tool-names.txt artifacts/v4-baseline/tool-names.txt
+          cp /tmp/v4-resource-uris.txt artifacts/v4-baseline/resource-uris.txt
+
+      - name: Test contract extraction and CLI stability
+        run: PYTHONPATH=src python -m unittest discover -s tests -v
+
+      - name: Run the existing v4 self-test
+        run: python "Scratch MCP.py" --self-test
+
+      - name: Upload baseline evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-regression-baseline
+          path: artifacts/v4-baseline/
+          if-no-files-found: warn
+          retention-days: 30
