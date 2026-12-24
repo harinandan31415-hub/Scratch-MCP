@@ -53,7 +53,7 @@ class SingleFileBundleTests(unittest.TestCase):
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
             self.assertEqual(manifest["tool_count"], 59)
             self.assertEqual(manifest["resource_count"], 7)
-            self.assertEqual(len(manifest["embedded_modules"]), 7)
+            self.assertEqual(len(manifest["embedded_modules"]), 8)
             self.assertEqual(
                 manifest["bundle_sha256"],
                 hashlib.sha256(first_bytes).hexdigest(),
@@ -138,6 +138,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert status["extension_url_validation_available"] is True
     assert status["project_index_available"] is True
     assert status["pseudocode_renderer_available"] is True
+    assert status["semantic_diff_available"] is True
     assert status["path_security"]["mode"] == "strict"
     assert status["path_security"]["enforced"] is True
 
@@ -148,6 +149,9 @@ with tempfile.TemporaryDirectory() as temporary:
         "<scratch-mcp-embedded>/"
     )
     assert sys.modules["scratch_mcp.pseudocode"].__file__.startswith(
+        "<scratch-mcp-embedded>/"
+    )
+    assert sys.modules["scratch_mcp.semantic_diff"].__file__.startswith(
         "<scratch-mcp-embedded>/"
     )
 

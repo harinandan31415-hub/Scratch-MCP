@@ -482,6 +482,14 @@ except ImportError as _index_import_exc:
 else:
     _V5_PROJECT_INDEX_IMPORT_ERROR = None
 
+try:
+    import scratch_mcp.semantic_diff as _v5_semantic_diff
+except ImportError as _semantic_diff_exc:
+    _v5_semantic_diff = None
+    _V5_SEMANTIC_DIFF_IMPORT_ERROR = str(_semantic_diff_exc)
+else:
+    _V5_SEMANTIC_DIFF_IMPORT_ERROR = None
+
 def ensure_file_path(path: str) -> pathlib.Path:
     if _resolve_configured_path is not None:
         return _resolve_configured_path(path)
@@ -1195,7 +1203,7 @@ class _DiffTarget:
     current_costume_name: Optional[str]
 
 
-def _extract_diff_project(data: dict[str, Any]) -> dict[str, Any]:
+def _legacy_extract_diff_project(data: dict[str, Any]) -> dict[str, Any]:
     renderer = BuiltinPseudocodeRenderer(data)
     targets: dict[str, _DiffTarget] = {}
     for t in data.get("targets", []):
@@ -1302,7 +1310,7 @@ def _extract_diff_project(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _match_diff_items(items_a: list[_DiffItem], items_b: list[_DiffItem]) -> list[tuple[str, Optional[_DiffItem], Optional[_DiffItem]]]:
+def _legacy_match_diff_items(items_a: list[_DiffItem], items_b: list[_DiffItem]) -> list[tuple[str, Optional[_DiffItem], Optional[_DiffItem]]]:
     by_a: dict[str, list[_DiffItem]] = defaultdict(list)
     by_b: dict[str, list[_DiffItem]] = defaultdict(list)
     for it in items_a:
@@ -1341,7 +1349,7 @@ def _match_diff_items(items_a: list[_DiffItem], items_b: list[_DiffItem]) -> lis
     return results
 
 
-def _collapsed_diff_lines(lines_a: list[str], lines_b: list[str], context: int = 2) -> list[dict[str, str]]:
+def _legacy_collapsed_diff_lines(lines_a: list[str], lines_b: list[str], context: int = 2) -> list[dict[str, str]]:
     raw: list[tuple[str, str]] = []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines_a, lines_b).get_opcodes():
         if tag == "equal":
@@ -1371,7 +1379,7 @@ def _collapsed_diff_lines(lines_a: list[str], lines_b: list[str], context: int =
     return out
 
 
-def _builtin_diff_projects(path_a: str, path_b: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _legacy_builtin_diff_projects(path_a: str, path_b: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Full semantic diff comparing editor-visible changes (renames, monitors, comments, scripts)."""
     raw_a, _ = ProjectStore.load(path_a)
     raw_b, _ = ProjectStore.load(path_b)
@@ -1583,7 +1591,7 @@ def _builtin_diff_projects(path_a: str, path_b: str) -> tuple[list[dict[str, Any
     return diffs, summary
 
 
-def _render_diff_html(title: str, subtitle: str, summary: dict[str, Any], diffs: list[dict[str, Any]]) -> str:
+def _legacy_render_diff_html(title: str, subtitle: str, summary: dict[str, Any], diffs: list[dict[str, Any]]) -> str:
     esc = html_lib.escape
     cards = []
     for d in diffs:
@@ -1633,7 +1641,7 @@ def _render_diff_html(title: str, subtitle: str, summary: dict[str, Any], diffs:
     )
 
 
-def _builtin_analyse_project(data: dict[str, Any], var_thresh: int, list_thresh: int) -> list[dict[str, Any]]:
+def _legacy_builtin_analyse_project(data: dict[str, Any], var_thresh: int, list_thresh: int) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     for target in data.get("targets", []):
         sprite = target.get("name", "?")
@@ -1650,7 +1658,7 @@ def _builtin_analyse_project(data: dict[str, Any], var_thresh: int, list_thresh:
     return findings
 
 
-def _builtin_clean_project(data: dict[str, Any], var_thresh: int, list_thresh: int) -> tuple[dict[str, Any], list[str]]:
+def _legacy_builtin_clean_project(data: dict[str, Any], var_thresh: int, list_thresh: int) -> tuple[dict[str, Any], list[str]]:
     data = copy.deepcopy(data)
     log: list[str] = []
     for target in data.get("targets", []):
@@ -1668,6 +1676,59 @@ def _builtin_clean_project(data: dict[str, Any], var_thresh: int, list_thresh: i
                     log.append(f"  [LIST] '{lst[0]}'  (sprite: {sprite})  — {len(lst[1]):,} items / {size:,} chars  ->  cleared to []")
                     lst[1] = []
     return data, log
+
+
+# The modular semantic diff engine is canonical in the source distribution.
+# Keep the original implementations above as a fallback for a bare legacy script.
+def _extract_diff_project(data: dict[str, Any]) -> dict[str, Any]:
+    if _v5_semantic_diff is not None:
+        return _v5_semantic_diff.extract_diff_project(
+            data, BuiltinPseudocodeRenderer,
+            monitor_label=_monitor_label, read_twconfig=_read_twconfig,
+        )
+    return _legacy_extract_diff_project(data)
+
+
+def _match_diff_items(items_a: list[_DiffItem], items_b: list[_DiffItem]) -> list[tuple[str, Optional[_DiffItem], Optional[_DiffItem]]]:
+    if _v5_semantic_diff is not None:
+        return _v5_semantic_diff.match_diff_items(items_a, items_b)
+    return _legacy_match_diff_items(items_a, items_b)
+
+
+def _collapsed_diff_lines(lines_a: list[str], lines_b: list[str], context: int = 2) -> list[dict[str, str]]:
+    if _v5_semantic_diff is not None:
+        return _v5_semantic_diff.collapsed_diff_lines(lines_a, lines_b, context)
+    return _legacy_collapsed_diff_lines(lines_a, lines_b, context)
+
+
+def _builtin_diff_projects(path_a: str, path_b: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if _v5_semantic_diff is not None:
+        raw_a, _ = ProjectStore.load(path_a)
+        raw_b, _ = ProjectStore.load(path_b)
+        return _v5_semantic_diff.diff_project_data(
+            raw_a, raw_b, BuiltinPseudocodeRenderer,
+            monitor_label=_monitor_label, read_twconfig=_read_twconfig,
+            friendly_ext_name=_friendly_ext_name,
+        )
+    return _legacy_builtin_diff_projects(path_a, path_b)
+
+
+def _render_diff_html(title: str, subtitle: str, summary: dict[str, Any], diffs: list[dict[str, Any]]) -> str:
+    if _v5_semantic_diff is not None:
+        return _v5_semantic_diff.render_diff_html(title, subtitle, summary, diffs)
+    return _legacy_render_diff_html(title, subtitle, summary, diffs)
+
+
+def _builtin_analyse_project(data: dict[str, Any], var_thresh: int, list_thresh: int) -> list[dict[str, Any]]:
+    if _v5_semantic_diff is not None:
+        return _v5_semantic_diff.analyse_project(data, var_thresh, list_thresh)
+    return _legacy_builtin_analyse_project(data, var_thresh, list_thresh)
+
+
+def _builtin_clean_project(data: dict[str, Any], var_thresh: int, list_thresh: int) -> tuple[dict[str, Any], list[str]]:
+    if _v5_semantic_diff is not None:
+        return _v5_semantic_diff.clean_project(data, var_thresh, list_thresh)
+    return _legacy_builtin_clean_project(data, var_thresh, list_thresh)
 
 
 # ---------------------------------------------------------------------------
@@ -3863,6 +3924,7 @@ def _impl_server_status() -> dict[str, Any]:
         "security_modules_available": _V5_SECURITY_AVAILABLE,
         "project_index_available": _v5_build_project_index is not None,
         "pseudocode_renderer_available": _v5_BuiltinPseudocodeRenderer is not None,
+        "semantic_diff_available": _v5_semantic_diff is not None,
         "archive_validation_available": _validate_archive_infos is not None,
         "extension_url_validation_available": _validate_extension_url is not None,
         "path_security": _path_policy_status() if _path_policy_status is not None else {

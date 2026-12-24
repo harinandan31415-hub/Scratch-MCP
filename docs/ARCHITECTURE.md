@@ -141,3 +141,19 @@ project index continues to use the same renderer contract. Dedicated tests
 cover representative standard opcodes, unknown extension blocks, dropdown
 catalogs, and the single-pass rule that prevents inserted literal text from
 being interpreted as another template placeholder.
+
+
+## Semantic diff engine extraction
+
+`src/scratch_mcp/semantic_diff.py` now owns the built-in semantic comparison
+pipeline: project extraction, script/comment matching, collapsed line diffs,
+project-to-project comparison, HTML rendering, and variable/list analysis and
+cleanup helpers. Its core comparison API accepts decoded project dictionaries
+and performs no archive I/O.
+
+The compatibility server retains the original implementations as private
+fallbacks and keeps the historical function names as adapters. The adapter
+loads projects through `ProjectStore` and injects the existing pseudocode,
+monitor-label, TurboWarp-configuration, and extension-name helpers. Tests
+compare modular and fallback results using real temporary `.sb3` archives,
+and the portable bundle embeds the new module.
