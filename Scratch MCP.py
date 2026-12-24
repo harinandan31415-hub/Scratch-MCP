@@ -3590,18 +3590,24 @@ class NodeSidecarClient:
     def __init__(self, runtime_dir: Optional[str] = None) -> None:
         self.runtime_dir = pathlib.Path(runtime_dir or os.environ.get("SCRATCH_MCP_RUNTIME_DIR", SIDECAR_DEFAULT_DIR)).resolve()
         self._proc: Optional[subprocess.Popen[str]] = None
+        self._stdout_lines: Optional[queue.Queue[Optional[str]]] = None
+        self._stderr_file: Any = None
         self._lock = threading.Lock()
         self._req_id = 0
 
     def is_ready(self) -> bool:
-        return (self.runtime_dir / "sidecar.js").is_file() and (self.runtime_dir / "node_modules").is_dir() and shutil.which("node") is not None
+        return (
+            (self.runtime_dir / "sidecar.js").is_file()
+            and (self.runtime_dir / "node_modules").is_dir()
+            and (self.runtime_dir / "package-lock.json").is_file()
+            and shutil.which("node") is not None
+        )
 
     def setup(self, *, install: bool = False, include_penguinmod: bool = False, include_packager: bool = True, include_scaffolding: bool = False) -> dict[str, Any]:
+        self.runtime_dir = ensure_file_path(str(self.runtime_dir))
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         sidecar_path = self.runtime_dir / "sidecar.js"
         sidecar_path.write_text(_NODE_SIDECAR_JS, encoding="utf-8")
-        # Defaults remain compatible with upstream releases; deployments can
-        # pin exact versions through environment variables and commit package-lock.json.
         version_env = {
             "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
             "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_VERSION",
@@ -3609,8 +3615,10 @@ class NodeSidecarClient:
             "@turbowarp/scaffolding": "SCRATCH_MCP_SCAFFOLDING_VERSION",
             "playwright": "SCRATCH_MCP_PLAYWRIGHT_VERSION",
         }
+
         def _dep_version(package: str) -> str:
             return os.environ.get(version_env[package], "latest").strip() or "latest"
+
         deps: dict[str, str] = {"scratch-vm": _dep_version("scratch-vm")}
         if include_penguinmod:
             deps["penguinmod-vm"] = _dep_version("penguinmod-vm")
@@ -3619,19 +3627,35 @@ class NodeSidecarClient:
         if include_scaffolding:
             deps["@turbowarp/scaffolding"] = _dep_version("@turbowarp/scaffolding")
             deps["playwright"] = _dep_version("playwright")
+
+        if install:
+            unpinned = {name: version for name, version in deps.items()
+                        if not re.fullmatch(r"(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?", version)}
+            if unpinned:
+                required = ", ".join(f"{name}={version_env[name]}" for name in unpinned)
+                raise ValueError(
+                    "Reproducible installation requires exact x.y.z dependency pins. "
+                    f"Set these environment variables: {required}"
+                )
+
         pkg = {
             "name": "scratch-mcp-runtime-sidecar",
             "private": True,
             "version": SERVER_VERSION,
             "dependencies": deps,
         }
-        (self.runtime_dir / "package.json").write_text(json.dumps(pkg, indent=2), encoding="utf-8")
+        package_json = self.runtime_dir / "package.json"
+        package_json.write_text(json.dumps(pkg, indent=2) + "\\n", encoding="utf-8")
+        lock_path = self.runtime_dir / "package-lock.json"
 
         result: dict[str, Any] = {
             "runtime_dir": str(self.runtime_dir),
             "sidecar_js": str(sidecar_path),
             "dependencies": deps,
-            "version_policy": "SCRATCH_MCP_*_VERSION environment overrides; otherwise latest (pin via env + package-lock.json for reproducibility)",
+            "exact_versions_required_for_install": True,
+            "lockfile": str(lock_path),
+            "lockfile_present": lock_path.is_file(),
+            "reproducible": bool(lock_path.is_file() and all(v != "latest" for v in deps.values())),
             "node_available": shutil.which("node") is not None,
             "npm_installed": False,
         }
@@ -3639,12 +3663,54 @@ class NodeSidecarClient:
             npm = shutil.which("npm")
             if not npm:
                 raise RuntimeError("npm not found on PATH. Install Node.js 20+ first.")
-            proc = subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=str(self.runtime_dir), capture_output=True, text=True)
+            if not lock_path.is_file():
+                lock_cmd = [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]
+                lock_result = subprocess.run(
+                    lock_cmd, cwd=str(self.runtime_dir), capture_output=True, text=True,
+                    timeout=300, close_fds=True, shell=False,
+                )
+                if lock_result.returncode != 0:
+                    raise RuntimeError(f"npm lockfile generation failed:\\n{lock_result.stderr[-1500:]}")
+            proc = subprocess.run(
+                [npm, "ci", "--no-audit", "--no-fund"],
+                cwd=str(self.runtime_dir), capture_output=True, text=True,
+                timeout=900, close_fds=True, shell=False,
+            )
             if proc.returncode != 0:
-                raise RuntimeError(f"npm install failed:\n{proc.stderr[-1500:]}")
+                raise RuntimeError(f"npm ci failed:\\n{proc.stderr[-1500:]}")
             result["npm_installed"] = True
             result["npm_summary"] = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "ok"
+            result["lockfile_present"] = lock_path.is_file()
+            result["reproducible"] = lock_path.is_file()
         return result
+
+    def _read_stdout(self, proc: subprocess.Popen[str], lines: queue.Queue[Optional[str]]) -> None:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                lines.put(line)
+        finally:
+            lines.put(None)
+
+    def _stop_process(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._stdout_lines = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
     def _ensure_started(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
@@ -3653,42 +3719,70 @@ class NodeSidecarClient:
         if not node:
             raise RuntimeError("Node.js not found on PATH. Use engine='builtin' or install Node.js 20+.")
         sidecar = self.runtime_dir / "sidecar.js"
-        if not sidecar.is_file():
-            raise RuntimeError(f"Sidecar not initialized at {sidecar}. Call vm_setup_sidecar(install=True) first.")
+        if not sidecar.is_file() or not (self.runtime_dir / "node_modules").is_dir():
+            raise RuntimeError(f"Sidecar dependencies are not installed at {self.runtime_dir}. Call vm_setup_sidecar(install=True) first.")
+        self._stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
+        self._stdout_lines = queue.Queue()
         self._proc = subprocess.Popen(
             [node, str(sidecar)],
             cwd=str(self.runtime_dir),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=self._stderr_file,
             text=True,
             bufsize=1,
+            close_fds=True,
+            shell=False,
         )
+        threading.Thread(
+            target=self._read_stdout, args=(self._proc, self._stdout_lines),
+            name="scratch-mcp-sidecar-reader", daemon=True,
+        ).start()
 
     def call(self, method: str, params: Optional[dict[str, Any]] = None) -> Any:
         with self._lock:
             self._ensure_started()
-            assert self._proc and self._proc.stdin and self._proc.stdout
+            assert self._proc and self._proc.stdin and self._stdout_lines is not None
             self._req_id += 1
             rid = self._req_id
-            payload = json.dumps({"id": rid, "method": method, "params": params or {}})
-            self._proc.stdin.write(payload + "\n")
-            self._proc.stdin.flush()
-            line = self._proc.stdout.readline()
-            if not line:
-                err_tail = self._proc.stderr.read() if self._proc.stderr else ""
-                self._proc = None
-                raise RuntimeError(f"Node sidecar exited unexpectedly. stderr={err_tail[-500:]}")
-            resp = json.loads(line)
+            payload = json.dumps({"id": rid, "method": method, "params": params or {}}, separators=(",", ":"))
+            try:
+                self._proc.stdin.write(payload + "\\n")
+                self._proc.stdin.flush()
+            except (BrokenPipeError, OSError) as exc:
+                self._stop_process()
+                raise RuntimeError("Node sidecar stdin closed unexpectedly.") from exc
+            try:
+                timeout = float(os.environ.get("SCRATCH_MCP_SIDECAR_TIMEOUT_SECONDS", "60"))
+                timeout = max(1.0, min(timeout, 900.0))
+                line = self._stdout_lines.get(timeout=timeout)
+            except queue.Empty as exc:
+                self._stop_process()
+                raise TimeoutError(f"Node sidecar request {method!r} exceeded {timeout:g}s.") from exc
+            if line is None:
+                self._stop_process()
+                raise RuntimeError("Node sidecar exited without a response.")
+            try:
+                resp = json.loads(line)
+            except json.JSONDecodeError as exc:
+                self._stop_process()
+                raise RuntimeError("Node sidecar returned invalid JSON-RPC output.") from exc
+            if resp.get("id") != rid:
+                self._stop_process()
+                raise RuntimeError(f"Node sidecar response ID mismatch: expected {rid}, got {resp.get('id')!r}.")
             if resp.get("error"):
                 raise RuntimeError(f"Node sidecar error ({method}): {resp['error']}")
             return resp.get("result")
 
     def close(self) -> None:
         with self._lock:
-            if self._proc and self._proc.poll() is None:
-                self._proc.terminate()
-            self._proc = None
+            self._stop_process()
+            if getattr(self, "_stderr_file", None) is not None:
+                try:
+                    self._stderr_file.close()
+                except OSError:
+                    pass
+                self._stderr_file = None
 
 
 # ---------------------------------------------------------------------------
@@ -5724,8 +5818,11 @@ def _impl_goboscript_bridge(action: str, path: Optional[str] = None, out_dir: Op
             raise ValueError("'path' (goboscript project dir) required.")
         cmd = [gs, "build"]
         if out_dir:
-            cmd.extend(["-o", out_dir])
-        proc = subprocess.run(cmd, cwd=str(ensure_file_path(path)), capture_output=True, text=True)
+            cmd.extend(["-o", str(ensure_file_path(out_dir))])
+        proc = subprocess.run(
+            cmd, cwd=str(ensure_file_path(path)), capture_output=True, text=True,
+            timeout=300, close_fds=True, shell=False,
+        )
         return {"ok": proc.returncode == 0, "stdout": proc.stdout, "stderr": proc.stderr}
     if action == "decompile":
         if not sb2gs:
@@ -5735,7 +5832,9 @@ def _impl_goboscript_bridge(action: str, path: Optional[str] = None, out_dir: Op
         cmd = [sb2gs, str(ensure_file_path(path))]
         if out_dir:
             cmd.extend(["-o", str(ensure_file_path(out_dir))])
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=300, close_fds=True, shell=False,
+        )
         return {"ok": proc.returncode == 0, "stdout": proc.stdout, "stderr": proc.stderr}
     raise ValueError(f"Unknown goboscript action: {action}")
 
