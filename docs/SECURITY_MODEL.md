@@ -64,3 +64,19 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 ## Security test cases
 
 At minimum test path traversal, symlink escape, overwrite denial, malformed ZIPs, ZIP bombs, duplicate names, oversized JSON/assets, malicious extension schemes, unsafe redirects, private-network access, blocked remote screenshot resources, hung child processes, noisy stderr, oversized sidecar responses, client cross-access, transaction races, and interrupted commits.
+
+
+## Initial implementation status
+
+The v5 source contains an independently tested PathPolicy primitive in
+src/scratch_mcp/security/paths.py. It canonicalizes configured workspace
+roots, resolves existing symlinks before checking containment, supports
+separate file/directory expectations, and rejects special filesystem objects.
+
+This is an additive foundation, not yet global enforcement: the v4
+ensure_file_path helper remains unchanged for compatibility. Before wiring the
+policy into every tool, v5 must define workspace configuration, relative path
+semantics, read/write/output permissions, and a migration/compatibility
+profile. Enforcement must then occur at the application boundary and be
+rechecked immediately before persistence. The resolve/check sequence alone
+does not eliminate filesystem time-of-check/time-of-use races.
