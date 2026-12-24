@@ -3599,12 +3599,13 @@ class NodeSidecarClient:
         return (
             (self.runtime_dir / "sidecar.js").is_file()
             and (self.runtime_dir / "node_modules").is_dir()
-            and (self.runtime_dir / "package-lock.json").is_file()
             and shutil.which("node") is not None
         )
 
     def setup(self, *, install: bool = False, include_penguinmod: bool = False, include_packager: bool = True, include_scaffolding: bool = False) -> dict[str, Any]:
-        self.runtime_dir = ensure_file_path(str(self.runtime_dir))
+        # The default is a host-managed app-data directory. Explicit runtime_dir
+        # arguments are authorized by vm_setup_sidecar before reaching this method.
+        self.runtime_dir = self.runtime_dir.expanduser().resolve()
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         sidecar_path = self.runtime_dir / "sidecar.js"
         sidecar_path.write_text(_NODE_SIDECAR_JS, encoding="utf-8")
@@ -3629,8 +3630,10 @@ class NodeSidecarClient:
             deps["playwright"] = _dep_version("playwright")
 
         if install:
-            unpinned = {name: version for name, version in deps.items()
-                        if not re.fullmatch(r"(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?", version)}
+            unpinned = {
+                name: version for name, version in deps.items()
+                if not re.fullmatch(r"\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?", version)
+            }
             if unpinned:
                 required = ", ".join(f"{name}={version_env[name]}" for name in unpinned)
                 raise ValueError(
@@ -3645,7 +3648,7 @@ class NodeSidecarClient:
             "dependencies": deps,
         }
         package_json = self.runtime_dir / "package.json"
-        package_json.write_text(json.dumps(pkg, indent=2) + "\\n", encoding="utf-8")
+        package_json.write_text(json.dumps(pkg, indent=2) + chr(10), encoding="utf-8")
         lock_path = self.runtime_dir / "package-lock.json"
 
         result: dict[str, Any] = {
@@ -3696,25 +3699,32 @@ class NodeSidecarClient:
         proc = self._proc
         self._proc = None
         self._stdout_lines = None
-        if proc is None:
-            return
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=3)
-        for stream in (proc.stdin, proc.stdout):
-            if stream is not None:
+        if proc is not None:
+            if proc.poll() is None:
+                proc.terminate()
                 try:
-                    stream.close()
-                except OSError:
-                    pass
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        if self._stderr_file is not None:
+            try:
+                self._stderr_file.close()
+            except OSError:
+                pass
+            self._stderr_file = None
 
     def _ensure_started(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
+        if self._proc is not None or self._stderr_file is not None:
+            self._stop_process()
         node = shutil.which("node")
         if not node:
             raise RuntimeError("Node.js not found on PATH. Use engine='builtin' or install Node.js 20+.")
@@ -3747,7 +3757,7 @@ class NodeSidecarClient:
             rid = self._req_id
             payload = json.dumps({"id": rid, "method": method, "params": params or {}}, separators=(",", ":"))
             try:
-                self._proc.stdin.write(payload + "\\n")
+                self._proc.stdin.write(payload + chr(10))
                 self._proc.stdin.flush()
             except (BrokenPipeError, OSError) as exc:
                 self._stop_process()
@@ -3767,6 +3777,9 @@ class NodeSidecarClient:
             except json.JSONDecodeError as exc:
                 self._stop_process()
                 raise RuntimeError("Node sidecar returned invalid JSON-RPC output.") from exc
+            if not isinstance(resp, dict):
+                self._stop_process()
+                raise RuntimeError("Node sidecar returned a non-object JSON-RPC response.")
             if resp.get("id") != rid:
                 self._stop_process()
                 raise RuntimeError(f"Node sidecar response ID mismatch: expected {rid}, got {resp.get('id')!r}.")
