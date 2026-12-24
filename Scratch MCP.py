@@ -67,6 +67,7 @@ import logging
 import math
 import os
 import pathlib
+import queue
 import random
 import re
 import shutil
@@ -436,9 +437,50 @@ def md5_hex(data: bytes) -> str:
         return hashlib.md5(data).hexdigest()
 
 
+# Load the shared v5 security package when running from the source repository.
+# A generated single-file distribution will bundle these modules; a bare legacy
+# script keeps compatibility behavior unless strict mode is explicitly requested.
+_V5_SRC_DIR = pathlib.Path(__file__).resolve().parent / "src"
+if _V5_SRC_DIR.is_dir() and str(_V5_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_V5_SRC_DIR))
+try:
+    from scratch_mcp.security.archives import (
+        ArchiveSecurityError as _ArchiveSecurityError,
+        require_unique_member as _require_unique_archive_member,
+        validate_output_member_names as _validate_output_archive_names,
+        validate_zip_infos as _validate_archive_infos,
+    )
+    from scratch_mcp.security.paths import (
+        PathPolicyError as _PathPolicyError,
+        path_policy_status as _path_policy_status,
+        resolve_configured_path as _resolve_configured_path,
+    )
+    _V5_SECURITY_AVAILABLE = True
+    _V5_SECURITY_IMPORT_ERROR = None
+except ImportError as _security_exc:
+    _V5_SECURITY_AVAILABLE = False
+    _V5_SECURITY_IMPORT_ERROR = str(_security_exc)
+    _ArchiveSecurityError = ValueError
+    _require_unique_archive_member = None
+    _validate_output_archive_names = None
+    _validate_archive_infos = None
+    _PathPolicyError = PermissionError
+    _path_policy_status = None
+    _resolve_configured_path = None
+
+
 def ensure_file_path(path: str) -> pathlib.Path:
-    p = pathlib.Path(path).expanduser().resolve()
-    return p
+    if _resolve_configured_path is not None:
+        return _resolve_configured_path(path)
+    mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
+    if mode == "strict":
+        raise RuntimeError(
+            "Strict workspace mode requires the Scratch MCP v5 security package. "
+            "Run from the complete source distribution or generated single-file build."
+        )
+    if mode == "warn":
+        LOG.warning("Workspace policy module unavailable; falling back to legacy path resolution.")
+    return pathlib.Path(path).expanduser().resolve()
 
 
 def _parse_json_or_obj(value: Any, label: str = "JSON") -> Any:
@@ -542,23 +584,32 @@ class ProjectStore:
         try:
             with zipfile.ZipFile(p, "r") as zf:
                 infos = zf.infolist()
-                names = [zi.filename for zi in infos]
-                if "project.json" not in names:
-                    raise ValueError(f"'{p.name}' has no project.json — invalid .sb3/.pmp archive.")
-                total_uncompressed = sum(zi.file_size for zi in infos)
-                if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                if _validate_archive_infos is not None:
+                    archive_stats = _validate_archive_infos(infos)
+                    total_uncompressed = archive_stats["uncompressed_bytes"]
+                else:
+                    total_uncompressed = sum(zi.file_size for zi in infos)
+                    if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                        raise ValueError(
+                            f"Archive '{p.name}' expands to {total_uncompressed:,} bytes "
+                            f"(exceeds safety limit of {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,} bytes)."
+                        )
+                if _require_unique_archive_member is not None:
+                    project_info = _require_unique_archive_member(infos, "project.json")
+                else:
+                    project_info = next((zi for zi in infos if zi.filename == "project.json"), None)
+                    if project_info is None:
+                        raise ValueError(f"'{p.name}' has no project.json — invalid .sb3/.pmp archive.")
+                if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
                     raise ValueError(
-                        f"Archive '{p.name}' expands to {total_uncompressed:,} bytes "
-                        f"(exceeds safety limit of {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,} bytes)."
+                        f"project.json expands to {project_info.file_size:,} bytes "
+                        f"(limit {SCRATCH_JSON_LIMIT_BYTES:,} bytes)."
                     )
-                raw_json = zf.read("project.json")
-                for name in names:
-                    if name == "project.json" or name.endswith("/"):
+                raw_json = zf.read(project_info)
+                for info in infos:
+                    if info.filename == "project.json" or info.is_dir():
                         continue
-                    if ".." in pathlib.PurePosixPath(name).parts or name.startswith("/"):
-                        LOG.warning("Skipping unsafe archive member: %s", name)
-                        continue
-                    assets[name] = zf.read(name)
+                    assets[info.filename] = zf.read(info)
         except zipfile.BadZipFile as exc:
             raise ValueError(f"'{p.name}' is not a valid ZIP/.sb3/.pmp archive.") from exc
 
@@ -592,6 +643,10 @@ class ProjectStore:
         # Verify JSON round-trips cleanly before writing
         json_bytes = json.dumps(project_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         json.loads(json_bytes.decode("utf-8"))
+
+        # Validate names before writing unknown or editor-specific asset entries.
+        if _validate_output_archive_names is not None:
+            _validate_output_archive_names(assets.keys())
 
         # Check every referenced costume/sound asset exists in assets dict
         missing = sorted(a for a in ProjectStore.referenced_assets(project_data) if a not in assets)
@@ -711,6 +766,8 @@ class ProjectStore:
         if used_bcasts:
             target.setdefault("broadcasts", {}).update(used_bcasts)
 
+        if _validate_output_archive_names is not None:
+            _validate_output_archive_names(needed)
         out = ensure_file_path(output_sprite3)
         out.parent.mkdir(parents=True, exist_ok=True)
         sprite_json = json.dumps(target, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -735,18 +792,25 @@ class ProjectStore:
         sp_assets: dict[str, bytes] = {}
         with zipfile.ZipFile(sp, "r") as zf:
             infos = zf.infolist()
-            names = [zi.filename for zi in infos]
-            if "sprite.json" not in names:
-                raise ValueError(f"'{sp.name}' has no sprite.json — invalid .sprite3 archive.")
-            if sum(zi.file_size for zi in infos) > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                raise ValueError(f"'{sp.name}' exceeds safety expansion limit.")
-            sprite_data = json.loads(zf.read("sprite.json").decode("utf-8"))
-            for n in names:
-                if n == "sprite.json" or n.endswith("/"):
+            if _validate_archive_infos is not None:
+                _validate_archive_infos(infos)
+            else:
+                total = sum(zi.file_size for zi in infos)
+                if total > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                    raise ValueError(f"'{sp.name}' exceeds safety expansion limit.")
+            if _require_unique_archive_member is not None:
+                sprite_info = _require_unique_archive_member(infos, "sprite.json")
+            else:
+                sprite_info = next((zi for zi in infos if zi.filename == "sprite.json"), None)
+                if sprite_info is None:
+                    raise ValueError(f"'{sp.name}' has no sprite.json — invalid .sprite3 archive.")
+            if sprite_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
+                raise ValueError(f"'{sp.name}' sprite.json exceeds the JSON size limit.")
+            sprite_data = json.loads(zf.read(sprite_info).decode("utf-8"))
+            for info in infos:
+                if info.filename == "sprite.json" or info.is_dir():
                     continue
-                if ".." in pathlib.PurePosixPath(n).parts or n.startswith("/"):
-                    continue
-                sp_assets[n] = zf.read(n)
+                sp_assets[info.filename] = zf.read(info)
 
         if not isinstance(sprite_data, dict) or sprite_data.get("isStage"):
             raise ValueError("sprite.json does not represent a valid Scratch sprite.")
@@ -3648,6 +3712,12 @@ def _impl_server_status() -> dict[str, Any]:
         "node_sidecar_ready": NODE_SIDECAR.is_ready(),
         "goboscript_available": shutil.which("goboscript") is not None,
         "sb2gs_available": shutil.which("sb2gs") is not None,
+        "security_modules_available": _V5_SECURITY_AVAILABLE,
+        "path_security": _path_policy_status() if _path_policy_status is not None else {
+            "mode": os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy"),
+            "enforced": False,
+            "module_unavailable": _V5_SECURITY_IMPORT_ERROR,
+        },
     }
 
 
@@ -7264,15 +7334,22 @@ def _load_project_json_cached(path: str) -> tuple[dict[str, Any], dict[str, Any]
             return cached["data"], cached["archive"], key
     with zipfile.ZipFile(p, "r") as zf:
         infos = zf.infolist()
-        total_uncompressed = sum(x.file_size for x in infos)
-        if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-            raise ValueError(f"Archive expands to {total_uncompressed:,} bytes (limit {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,}).")
-        try:
-            raw = zf.read("project.json")
-        except KeyError as exc:
-            raise ValueError(f"'{p.name}' has no project.json.") from exc
-        if len(raw) > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+        if _validate_archive_infos is not None:
+            archive_stats = _validate_archive_infos(infos)
+            total_uncompressed = archive_stats["uncompressed_bytes"]
+        else:
+            total_uncompressed = sum(x.file_size for x in infos)
+            if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                raise ValueError(f"Archive expands to {total_uncompressed:,} bytes (limit {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,}).")
+        if _require_unique_archive_member is not None:
+            project_info = _require_unique_archive_member(infos, "project.json")
+        else:
+            project_info = next((x for x in infos if x.filename == "project.json"), None)
+            if project_info is None:
+                raise ValueError(f"'{p.name}' has no project.json.")
+        if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
             raise ValueError("project.json exceeds the configured safety limit.")
+        raw = zf.read(project_info)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
