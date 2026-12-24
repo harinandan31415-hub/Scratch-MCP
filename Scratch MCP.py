@@ -3844,6 +3844,8 @@ def _impl_server_status() -> dict[str, Any]:
         "goboscript_available": shutil.which("goboscript") is not None,
         "sb2gs_available": shutil.which("sb2gs") is not None,
         "security_modules_available": _V5_SECURITY_AVAILABLE,
+        "archive_validation_available": _validate_archive_infos is not None,
+        "extension_url_validation_available": _validate_extension_url is not None,
         "path_security": _path_policy_status() if _path_policy_status is not None else {
             "mode": os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy"),
             "enforced": False,
