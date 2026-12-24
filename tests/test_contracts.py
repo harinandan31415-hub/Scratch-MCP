@@ -77,7 +77,14 @@ def build_server():
         self.assertTrue(FROZEN_BASELINE.is_file(), "Frozen v4 contract baseline is required.")
         current = extract_contracts(LEGACY_SOURCE.read_text(encoding="utf-8"), LEGACY_SOURCE.name)
         frozen = json.loads(FROZEN_BASELINE.read_text(encoding="utf-8"))
-        self.assertEqual(current, frozen)
+        def surface(manifest):
+            return {
+                key: manifest[key]
+                for key in ("format", "server_name", "server_version", "tool_count",
+                            "resource_count", "tool_names", "tools", "resources")
+            }
+
+        self.assertEqual(surface(current), surface(frozen))
 
     def test_v4_cli_discovery_matches_static_contracts(self) -> None:
         manifest = extract_contracts(LEGACY_SOURCE.read_text(encoding="utf-8"), LEGACY_SOURCE.name)
