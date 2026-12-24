@@ -28,6 +28,7 @@ EMBEDDED_MODULE_PATHS: dict[str, tuple[str, bool]] = {
     "scratch_mcp.security.archives": ("src/scratch_mcp/security/archives.py", False),
     "scratch_mcp.security.paths": ("src/scratch_mcp/security/paths.py", False),
     "scratch_mcp.security.urls": ("src/scratch_mcp/security/urls.py", False),
+    "scratch_mcp.project_index": ("src/scratch_mcp/project_index.py", False),
 }
 
 BOOTSTRAP_LINE = '_V5_SRC_DIR = pathlib.Path(__file__).resolve().parent / "src"'
