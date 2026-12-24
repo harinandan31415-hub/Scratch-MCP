@@ -15,7 +15,7 @@ The modular Python package is canonical. The historic single-file implementation
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
 - v5-next currently updates README.md, PRODUCT_VISION.md, ARCHITECTURE.md, and ROADMAP.md to reflect the clarified objective.
-- Strict-workspace transaction staging and initialization cleanup have been changed on v5-next; the regression run is pending.
+- Strict-workspace transaction staging and initialization cleanup have been changed on v5-next; the strict-workspace regression run passed on commit ce2433c.
 - The existing v5 CI run at 37a2fa00439a73ce46ff3c9131d29f903c946d51 succeeded.
 
 ## Current implementation facts
@@ -40,14 +40,13 @@ These are code-review findings to convert into failing tests before changing beh
 
 ## Next task order
 
-1. Confirm CI passes for the strict-workspace transaction fix and its regression tests.
-2. Add failing tests for concurrent commits and backup-name collisions.
-3. Introduce per-project synchronization so optimistic fingerprint verification and final replacement are one protected operation.
-4. Make backup names collision-resistant and test backup contents.
-5. Audit central path authorization across every MCP tool and sidecar.
-6. Design real authorization for custom extension registration/loading; do not accept model-provided booleans as proof.
-7. Design client/project-scoped runtime sessions and transaction ownership.
-8. Continue extracting project storage and editing services into src/scratch_mcp/ with compatibility wrappers and parity tests.
+1. Add failing tests for concurrent commits and backup-name collisions.
+2. Introduce per-project synchronization so optimistic fingerprint verification and final replacement are one protected operation.
+3. Make backup names collision-resistant and test backup contents.
+4. Audit central path authorization across every MCP tool and sidecar.
+5. Design real authorization for custom extension registration/loading; do not accept model-provided booleans as proof.
+6. Design client/project-scoped runtime sessions and transaction ownership.
+7. Continue extracting project storage and editing services into src/scratch_mcp/ with compatibility wrappers and parity tests.
 
 ## Working rules
 
