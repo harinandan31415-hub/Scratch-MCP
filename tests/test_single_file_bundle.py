@@ -136,10 +136,14 @@ with tempfile.TemporaryDirectory() as temporary:
     assert status["security_modules_available"] is True
     assert status["archive_validation_available"] is True
     assert status["extension_url_validation_available"] is True
+    assert status["project_index_available"] is True
     assert status["path_security"]["mode"] == "strict"
     assert status["path_security"]["enforced"] is True
 
     assert sys.modules["scratch_mcp.security.paths"].__file__.startswith(
+        "<scratch-mcp-embedded>/"
+    )
+    assert sys.modules["scratch_mcp.project_index"].__file__.startswith(
         "<scratch-mcp-embedded>/"
     )
 
