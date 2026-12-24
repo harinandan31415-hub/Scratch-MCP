@@ -53,7 +53,7 @@ class SingleFileBundleTests(unittest.TestCase):
             manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
             self.assertEqual(manifest["tool_count"], 59)
             self.assertEqual(manifest["resource_count"], 7)
-            self.assertEqual(len(manifest["embedded_modules"]), 5)
+            self.assertEqual(len(manifest["embedded_modules"]), 6)
             self.assertEqual(
                 manifest["bundle_sha256"],
                 hashlib.sha256(first_bytes).hexdigest(),
