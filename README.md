@@ -33,3 +33,17 @@ The initial repository contains the v4.0.0 single-file implementation and regist
 ## Development policy
 
 Changes should be made on feature branches, accompanied by tests, and merged only after compatibility and security checks pass. The generated single-file bundle must be reproducible from the modular source.
+
+
+## Workspace security (v5 source)
+
+Path restriction is opt-in for migration compatibility. Set
+`SCRATCH_MCP_PATH_MODE=strict` and configure `SCRATCH_MCP_WORKSPACE_ROOTS`
+before starting the server to enforce workspace containment. Use `warn` to
+audit existing path usage first. The active mode is visible in
+`server_status.path_security`.
+
+Node sidecar installation now requires exact version pins when
+`vm_setup_sidecar(install=true)` is used. Set the relevant
+`SCRATCH_MCP_*_VERSION` values and retain the generated
+`~/.scratch_mcp/sidecar/package-lock.json` for reproducible reinstallations.
