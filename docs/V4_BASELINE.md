@@ -45,3 +45,16 @@ Do not move or rewrite v4 business logic until the baseline job passes and the
 captured manifest has been reviewed and committed. The first implementation
 change should be a small, independently testable component with no change to
 existing tool behavior.
+
+
+## Frozen baseline
+
+A successful GitHub Actions baseline run stores the complete source-contract
+manifest at `baseline/v4-tool-contracts.json`. It contains all 59 tool names,
+Python parameters, annotation-derived schema fragments, defaults, docstrings,
+and all 7 resource URIs, with the legacy source SHA-256.
+
+Subsequent regression runs compare the freshly extracted manifest to this
+committed file. Contract drift therefore fails the tests until it is reviewed
+and the baseline is deliberately updated. The baseline is derived from source
+signatures; it is not yet a live MCP SDK-generated tools/list snapshot.
