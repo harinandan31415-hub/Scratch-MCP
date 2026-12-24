@@ -30,9 +30,13 @@ jobs:
               "src/scratch_mcp/contracts.py",
               "src/scratch_mcp/security/__init__.py",
               "src/scratch_mcp/security/paths.py",
+              "src/scratch_mcp/security/archives.py",
               "tools/capture_v4_contracts.py",
               "tests/test_contracts.py",
-              "tests/test_path_policy.py"
+              "tests/test_path_policy.py",
+              "tests/test_archive_security.py",
+              "tests/test_path_integration.py",
+              "tests/test_sidecar_setup.py"
             ];
             for (const file of files) {
               const response = await github.rest.repos.getContent({
@@ -77,7 +81,7 @@ jobs:
       - name: Compile legacy and modular Python sources
         run: |
           python -m py_compile "Scratch MCP.py"
-          PYTHONPATH=src python -m py_compile src/scratch_mcp/__init__.py src/scratch_mcp/contracts.py src/scratch_mcp/security/__init__.py src/scratch_mcp/security/paths.py tools/capture_v4_contracts.py tests/test_contracts.py tests/test_path_policy.py
+          PYTHONPATH=src python -m py_compile src/scratch_mcp/__init__.py src/scratch_mcp/contracts.py src/scratch_mcp/security/__init__.py src/scratch_mcp/security/paths.py src/scratch_mcp/security/archives.py tools/capture_v4_contracts.py tests/test_contracts.py tests/test_path_policy.py tests/test_archive_security.py tests/test_path_integration.py tests/test_sidecar_setup.py
 
       - name: Verify legacy CLI
         run: |
