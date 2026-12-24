@@ -15,7 +15,8 @@ The modular Python package is canonical. The historic single-file implementation
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
 - v5-next currently updates README.md, PRODUCT_VISION.md, ARCHITECTURE.md, and ROADMAP.md to reflect the clarified objective.
-- Strict-workspace transaction staging and initialization cleanup have been changed on v5-next; the strict-workspace regression run passed on commit ce2433c.
+- Strict-workspace transaction staging and initialization cleanup are covered by regression tests and passed on commit ce2433c.
+- The v5 reliability sprint now adds same-project commit serialization across fingerprint verification and atomic persistence, plus collision-resistant, byte-verified automatic and manual backups. The regression workflow is the validation gate for this change.
 - The existing v5 CI run at 37a2fa00439a73ce46ff3c9131d29f903c946d51 succeeded.
 
 ## Current implementation facts

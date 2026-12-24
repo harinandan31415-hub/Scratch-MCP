@@ -102,12 +102,10 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Add failing regression tests for strict-mode transaction initialization and concurrent commits.
-2. Fix transaction temporary-path authorization and exception cleanup.
-3. Add per-project commit locking and collision-resistant backups.
-4. Audit path authorization across all tools and external-process directories.
-5. Replace the extension approval boolean with a real authorization design.
-6. Isolate runtime sessions and transaction ownership.
-7. Begin modular extraction of the project store and editing service.
+1. Audit path authorization across all tools and external-process directories.
+2. Replace the extension approval boolean with a real authorization design.
+3. Isolate runtime sessions and transaction ownership.
+4. Begin modular extraction of the project store and editing service.
+5. Build the capability inventory and conformance evidence for complete editor parity.
 
 Every task should be a small reviewed change with tests. Do not begin a broad rewrite or add low-value tools while these foundational guarantees are missing.

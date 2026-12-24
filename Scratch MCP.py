@@ -76,6 +76,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import uuid
+import weakref
 import threading
 import time
 import wave
@@ -598,6 +600,74 @@ def _unique_slugs(headings: list[str]) -> list[str]:
     return out
 
 
+_PROJECT_SYNC_LOCKS_GUARD = threading.Lock()
+_PROJECT_SYNC_LOCKS: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
+
+
+def _project_sync_lock(path: str | os.PathLike[str]) -> Any:
+    """Return the shared re-entrant lock for one canonical project path.
+
+    Weak values avoid retaining locks forever after projects are no longer active.
+    The guard protects registry creation; callers hold a strong reference while
+    entering the returned lock. Re-entrancy lets save_atomic share the same lock
+    when it is called from a transaction's larger commit critical section.
+    """
+    raw_path = os.fspath(path)
+    try:
+        canonical = str(pathlib.Path(raw_path).resolve(strict=False))
+    except (OSError, RuntimeError):
+        canonical = os.path.abspath(raw_path)
+    key = os.path.normcase(canonical)
+    with _PROJECT_SYNC_LOCKS_GUARD:
+        lock = _PROJECT_SYNC_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROJECT_SYNC_LOCKS[key] = lock
+        return lock
+
+
+def _create_project_backup(
+    source: pathlib.Path,
+    backup_dir: pathlib.Path,
+    *,
+    label: Optional[str] = None,
+) -> pathlib.Path:
+    """Create an exclusive, collision-resistant backup and verify its exact bytes."""
+    source = ensure_file_path(str(source))
+    safe_label = re.sub(r"[^A-Za-z0-9_-]", "", label or "")[:32]
+    with _project_sync_lock(source):
+        if not source.is_file():
+            raise FileNotFoundError(f"Project file not found: {source}")
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        label_part = f".{safe_label}" if safe_label else ""
+        for _ in range(8):
+            token = uuid.uuid4().hex
+            backup = backup_dir / f"{source.stem}.{stamp}.{token}{label_part}{source.suffix}"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            try:
+                fd = os.open(str(backup), flags, 0o600)
+            except FileExistsError:
+                continue
+            try:
+                source_before = _project_fingerprint(str(source))
+                with os.fdopen(fd, "wb") as destination:
+                    with source.open("rb") as original:
+                        shutil.copyfileobj(original, destination, 1024 * 1024)
+                    destination.flush()
+                    os.fsync(destination.fileno())
+                shutil.copystat(source, backup)
+                source_after = _project_fingerprint(str(source))
+                backup_fingerprint = _project_fingerprint(str(backup))
+                if source_before != source_after or source_after != backup_fingerprint:
+                    raise IOError(f"Backup integrity verification failed for '{source}'.")
+                return backup
+            except Exception:
+                backup.unlink(missing_ok=True)
+                raise
+        raise FileExistsError(f"Could not allocate a unique backup name for '{source}'.")
+
+
 # ---------------------------------------------------------------------------
 # Atomic .sb3 / .pmp Archive Store
 # ---------------------------------------------------------------------------
@@ -660,6 +730,25 @@ class ProjectStore:
         create_backup: bool = True,
         prune_unused_assets: bool = False,
     ) -> dict[str, Any]:
+        """Serialize writes to a project path, including its backup and replacement."""
+        with _project_sync_lock(path):
+            return ProjectStore._save_atomic_unlocked(
+                path,
+                project_data,
+                assets,
+                create_backup=create_backup,
+                prune_unused_assets=prune_unused_assets,
+            )
+
+    @staticmethod
+    def _save_atomic_unlocked(
+        path: str,
+        project_data: dict[str, Any],
+        assets: dict[str, bytes],
+        *,
+        create_backup: bool = True,
+        prune_unused_assets: bool = False,
+    ) -> dict[str, Any]:
         """Serialize project.json + assets to a temp ZIP, verify integrity, optionally
         back up the previous file, and atomically replace `path`."""
         p = ensure_file_path(path)
@@ -703,11 +792,7 @@ class ProjectStore:
 
             if create_backup and p.is_file():
                 bdir = p.parent / BACKUP_DIR_NAME
-                bdir.mkdir(parents=True, exist_ok=True)
-                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                bfile = bdir / f"{p.stem}.{stamp}{p.suffix}"
-                shutil.copy2(p, bfile)
-                backup_path = str(bfile)
+                backup_path = str(_create_project_backup(p, bdir))
 
             os.replace(tmp_path, p)
             # Keep AI read indexes coherent after every atomic project write.
@@ -6637,10 +6722,8 @@ def _impl_checkpoint_manage(
     if action == "create":
         if not p.is_file():
             raise FileNotFoundError(f"Project file not found: {p}")
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         safe_lbl = re.sub(r"[^A-Za-z0-9_-]", "", label or "manual")[:32] or "manual"
-        dest = bdir / f"{p.stem}.{stamp}.{safe_lbl}{p.suffix}"
-        shutil.copy2(p, dest)
+        dest = _create_project_backup(p, bdir, label=safe_lbl)
         return {"created": str(dest), "name": dest.name}
     if action == "prune":
         to_delete = files[max(0, int(keep_latest)):]
@@ -8358,9 +8441,6 @@ def _impl_project_edit_impl(
         _, _, idx, _ = _get_project_index(staged_path)
         return {"transaction_id": transaction_id, "status": "preview", "applied_count": len(session["applied"]), "validation": {"ok": validation["ok"], "errors": validation["errors"][:30], "warnings": validation["warnings"][:30]}, "diff_summary": diff_summary, "changes": difference_titles, "counts": idx["counts"]}
     if action == "commit":
-        current = _project_fingerprint(original_path)
-        if current != session["base_fingerprint"]:
-            raise RuntimeError("Original project changed after edit_begin; commit refused to prevent overwriting newer work. Roll back and restart from the latest file.")
         validation = validate_project(staged_path)
         if not validation["ok"] and not allow_invalid:
             raise ValueError(f"Commit refused: staged project has {len(validation['errors'])} validation error(s). Preview or repair it, or set allow_invalid=true only when intentional.")
@@ -8370,7 +8450,13 @@ def _impl_project_edit_impl(
             if not test_result.get("passed"):
                 raise ValueError("Commit refused: supplied regression tests failed. The transaction remains open for repair.")
         data, assets = ProjectStore.load(staged_path)
-        saved = ProjectStore.save_atomic(original_path, data, assets, create_backup=True)
+        # The optimistic check and the final replacement must be one critical
+        # section. Direct ProjectStore writes use this same per-project lock.
+        with _project_sync_lock(original_path):
+            current = _project_fingerprint(original_path)
+            if current != session["base_fingerprint"]:
+                raise RuntimeError("Original project changed after edit_begin; commit refused to prevent overwriting newer work. Roll back and restart from the latest file.")
+            saved = ProjectStore.save_atomic(original_path, data, assets, create_backup=True)
         _edit_cleanup(session)
         with _EDIT_SESSIONS_LOCK:
             _EDIT_SESSIONS.pop(transaction_id, None)
