@@ -62,5 +62,29 @@ class LegacyPathIntegrationTests(unittest.TestCase):
         self.assertTrue(status["path_security"]["enforced"])
 
 
+    def test_project_store_rejects_unsafe_zip_member_and_preserves_unknown_data(self) -> None:
+        import json
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / "bad.sb3"
+            with zipfile.ZipFile(bad, "w") as archive:
+                archive.writestr("project.json", json.dumps({"targets": []}))
+                archive.writestr("../escape.txt", "bad")
+            with self.assertRaises(ValueError):
+                LEGACY.ProjectStore.load(str(bad))
+
+            good = Path(td) / "good.sb3"
+            unknown = b"editor-specific metadata"
+            with zipfile.ZipFile(good, "w") as archive:
+                archive.writestr("project.json", json.dumps({"targets": []}))
+                archive.writestr("vendor/metadata.bin", unknown)
+            project, assets = LEGACY.ProjectStore.load(str(good))
+            self.assertIn("vendor/metadata.bin", assets)
+            self.assertEqual(assets["vendor/metadata.bin"], unknown)
+            LEGACY.ProjectStore.save_atomic(str(good), project, assets, create_backup=False)
+            _, saved_assets = LEGACY.ProjectStore.load(str(good))
+            self.assertEqual(saved_assets["vendor/metadata.bin"], unknown)
+
 if __name__ == "__main__":
     unittest.main()
