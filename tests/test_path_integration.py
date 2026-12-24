@@ -303,5 +303,65 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                 self.assertEqual(manual_one.read_bytes(), current_bytes)
                 self.assertEqual(manual_two.read_bytes(), current_bytes)
 
+
+    def test_strict_workspace_rejects_project_notes_symlink_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            outside_notes = outside / "private-notes.json"
+            outside_notes.write_text(
+                json.dumps({
+                    "schema": 1,
+                    "project": "project.sb3",
+                    "notes": {"secret": {"value": "outside-workspace"}},
+                }),
+                encoding="utf-8",
+            )
+            notes_link = project_path.with_name(
+                project_path.name + ".scratch-mcp-notes.json"
+            )
+            try:
+                notes_link.symlink_to(outside_notes)
+            except (OSError, NotImplementedError):
+                self.skipTest("File symlinks are unavailable in this environment")
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(PermissionError):
+                    LEGACY._impl_project_notes(str(project_path), "get", key="secret")
+
+    def test_strict_workspace_rejects_backup_directory_symlink_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            external_backup = outside / "project.private.sb3"
+            self._write_minimal_project(external_backup)
+            backup_link = workspace / LEGACY.BACKUP_DIR_NAME
+            try:
+                backup_link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("Directory symlinks are unavailable in this environment")
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(PermissionError):
+                    LEGACY._impl_checkpoint_manage(str(project_path), "list")
+
 if __name__ == "__main__":
     unittest.main()
