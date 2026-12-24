@@ -74,8 +74,7 @@ def build_server():
 
 
     def test_v4_source_contracts_match_frozen_baseline_when_available(self) -> None:
-        if not FROZEN_BASELINE.is_file():
-            self.skipTest("Frozen v4 contract baseline is created by the first successful CI run.")
+        self.assertTrue(FROZEN_BASELINE.is_file(), "Frozen v4 contract baseline is required.")
         current = extract_contracts(LEGACY_SOURCE.read_text(encoding="utf-8"), LEGACY_SOURCE.name)
         frozen = json.loads(FROZEN_BASELINE.read_text(encoding="utf-8"))
         self.assertEqual(current, frozen)
