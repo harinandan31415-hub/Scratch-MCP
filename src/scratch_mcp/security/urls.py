@@ -20,8 +20,11 @@ def validate_extension_url(value: str, *, allow_http: bool | None = None,
     rejected. This does not resolve DNS; it is not a defense against DNS
     rebinding or a compromised public host.
     """
-    if not isinstance(value, str) or not value or len(value) > 8192:
-        raise ExtensionURLError("Extension URL must be a non-empty string of at most 8192 characters.")
+    if (
+        not isinstance(value, str) or not value or len(value) > 8192
+        or any(ord(char) <= 32 or ord(char) == 127 or char == "\\\\" for char in value)
+    ):
+        raise ExtensionURLError("Extension URL must be a bounded string without whitespace, controls, or backslashes.")
     if value.lower().startswith("data:"):
         if len(value) > max_data_url_chars:
             raise ExtensionURLError("Inline data extension exceeds the configured size limit.")
@@ -53,14 +56,34 @@ def validate_extension_url(value: str, *, allow_http: bool | None = None,
     if not hostname or parsed.username is not None or parsed.password is not None:
         raise ExtensionURLError("Extension URL must have a host and must not contain credentials.")
 
-    host = hostname.rstrip(".").lower()
-    if host in {"localhost", "localhost.localdomain"} or host.endswith((".localhost", ".local", ".internal")):
-        raise ExtensionURLError("Local and internal hostnames are not allowed for remote extensions.")
+    if "%" in hostname:
+        raise ExtensionURLError("Percent-encoded hostnames are not allowed.")
     try:
-        address = ipaddress.ip_address(host)
+        address = ipaddress.ip_address(hostname)
+        host = str(address)
     except ValueError:
+        try:
+            host = hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        except UnicodeError as exc:
+            raise ExtensionURLError("Invalid internationalized hostname.") from exc
+        if not host or len(host) > 253:
+            raise ExtensionURLError("Invalid hostname length.")
+        labels = host.split(".")
+        if any(
+            not label or len(label) > 63
+            or not (label[0].isalnum() and label[-1].isalnum())
+            or any(not (char.isalnum() or char == "-") for char in label)
+            for label in labels
+        ):
+            raise ExtensionURLError("Invalid hostname syntax.")
+        # Block unusual numeric host spellings that browsers may interpret as
+        # IPv4 addresses even though ipaddress does not accept their notation.
+        if all(label.isdigit() or label.startswith("0x") for label in labels):
+            raise ExtensionURLError("Non-canonical numeric hostnames are not allowed.")
+        if host in {"localhost", "localhost.localdomain"} or host.endswith((".localhost", ".local", ".internal")):
+            raise ExtensionURLError("Local and internal hostnames are not allowed for remote extensions.")
         address = None
+
     if address is not None and not address.is_global:
         raise ExtensionURLError("Non-public IP addresses are not allowed for remote extensions.")
-
     return value
