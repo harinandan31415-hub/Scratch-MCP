@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import unittest
@@ -10,6 +11,7 @@ from scratch_mcp.contracts import annotation_to_schema, extract_contracts
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_SOURCE = ROOT / "Scratch MCP.py"
+FROZEN_BASELINE = ROOT / "baseline" / "v4-tool-contracts.json"
 
 
 class AnnotationSchemaTests(unittest.TestCase):
@@ -69,6 +71,14 @@ def build_server():
             "vm_debug",
             "project_edit",
         }.issubset(set(manifest["tool_names"])))
+
+
+    def test_v4_source_contracts_match_frozen_baseline_when_available(self) -> None:
+        if not FROZEN_BASELINE.is_file():
+            self.skipTest("Frozen v4 contract baseline is created by the first successful CI run.")
+        current = extract_contracts(LEGACY_SOURCE.read_text(encoding="utf-8"), LEGACY_SOURCE.name)
+        frozen = json.loads(FROZEN_BASELINE.read_text(encoding="utf-8"))
+        self.assertEqual(current, frozen)
 
     def test_v4_cli_discovery_matches_static_contracts(self) -> None:
         manifest = extract_contracts(LEGACY_SOURCE.read_text(encoding="utf-8"), LEGACY_SOURCE.name)
