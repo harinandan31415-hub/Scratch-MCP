@@ -1,0 +1,5857 @@
+{
+  "format": "scratch-mcp-source-contracts-v1",
+  "source": "Scratch MCP.py",
+  "source_sha256": "e2c2853a5b066c88d860c3f4ef21cbc9f7849df658679ac2242420f49d25f204",
+  "server_name": "scratch-studio-mcp",
+  "server_version": "4.0.0",
+  "tool_count": 59,
+  "resource_count": 7,
+  "tool_names": [
+    "asset_extract",
+    "block_patch_ast",
+    "block_read_raw",
+    "blocks_layout",
+    "checkpoint_manage",
+    "comment_manage",
+    "costume_manage",
+    "costume_svg_edit",
+    "custom_block_add",
+    "extension_manage",
+    "font_manage",
+    "format_convert_and_lint",
+    "goboscript_bridge",
+    "project_audit",
+    "project_autofix",
+    "project_clean",
+    "project_context",
+    "project_create",
+    "project_diff",
+    "project_diff_batch",
+    "project_edit",
+    "project_generate_test_plan",
+    "project_graph",
+    "project_impact_analysis",
+    "project_inspect",
+    "project_notes",
+    "project_optimize",
+    "project_read_code",
+    "project_refactor",
+    "project_report_export",
+    "project_search",
+    "project_similarity",
+    "project_trace",
+    "project_validate",
+    "runtime_config",
+    "script_explain",
+    "scripts_list",
+    "server_status",
+    "sound_generate_tone",
+    "sound_manage",
+    "sound_wav_process",
+    "sprite_export",
+    "sprite_import",
+    "stage_render_svg",
+    "state_manage",
+    "target_manage",
+    "vm_capture_svg",
+    "vm_control",
+    "vm_debug",
+    "vm_input",
+    "vm_inspect",
+    "vm_load",
+    "vm_package",
+    "vm_profile",
+    "vm_run_test",
+    "vm_run_until",
+    "vm_screenshot",
+    "vm_setup_sidecar",
+    "vm_watch"
+  ],
+  "tools": [
+    {
+      "name": "server_status",
+      "description": "Return server version, standalone mode, VM engine state, and installed CLIs.",
+      "parameters": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_create",
+      "description": "Create a brand-new, valid Scratch 3 (.sb3) or PenguinMod (.pmp) project file.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "stage_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "Stage"
+        },
+        {
+          "name": "with_starter_sprite",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": true
+        },
+        {
+          "name": "sprite_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "Sprite1"
+        },
+        {
+          "name": "overwrite",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "stage_name": {
+            "type": "string",
+            "default": "Stage"
+          },
+          "with_starter_sprite": {
+            "type": "boolean",
+            "default": true
+          },
+          "sprite_name": {
+            "type": "string",
+            "default": "Sprite1"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_validate",
+      "description": "Validate ZIP integrity, block pointers, assets, and compatibility ('scratch'|'turbowarp'|'penguinmod').",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_editor",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "scratch"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target_editor": {
+            "type": "string",
+            "default": "scratch"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_inspect",
+      "description": "Return quick JSON stats or a full Markdown report with Table of Contents.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "include_code",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "include_code": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "str"
+    },
+    {
+      "name": "project_report_export",
+      "description": "Export a rich Markdown, plain-text, or dark-mode HTML report (with optional embedded costume thumbnails).",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "output_path",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "export_format",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "md"
+        },
+        {
+          "name": "include_code",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": true
+        },
+        {
+          "name": "embed_thumbnails",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": true
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "export_format": {
+            "type": "string",
+            "default": "md"
+          },
+          "include_code": {
+            "type": "boolean",
+            "default": true
+          },
+          "embed_thumbnails": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_read_code",
+      "description": "Read all targets (or one named sprite/Stage) as clean, collision-safe Scratch pseudocode.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "str"
+    },
+    {
+      "name": "project_search",
+      "description": "Search scripts, opcodes, comments, variables, lists, broadcasts, costumes, and sounds across the project.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "query",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "regex",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "case_sensitive",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "max_results",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 100
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "regex": {
+            "type": "boolean",
+            "default": false
+          },
+          "case_sensitive": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_results": {
+            "type": "integer",
+            "default": 100
+          }
+        },
+        "required": [
+          "path",
+          "query"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_audit",
+      "description": "Deep static audit: 0-100 health score, dead/orphan blocks, missing assets, broken custom calls, and unused state.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_editor",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "scratch"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target_editor": {
+            "type": "string",
+            "default": "scratch"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_graph",
+      "description": "Return the sprite interaction graph (broadcasts, clones, touching) plus a ready-to-render Mermaid diagram.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_refactor",
+      "description": "Atomically rename sprite|variable|list|broadcast|costume|sound across fields, inline primitives, menus, and monitors.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "kind",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "old_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "new_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "old_name": {
+            "type": "string"
+          },
+          "new_name": {
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "old_name",
+          "new_name"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_diff",
+      "description": "Semantic diff with rename detection, monitors, comments, and collapsed hunks. format: json|text|md|html.",
+      "parameters": [
+        {
+          "name": "path_a",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "path_b",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "output_format",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "json"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path_a": {
+            "type": "string"
+          },
+          "path_b": {
+            "type": "string"
+          },
+          "output_format": {
+            "type": "string",
+            "default": "json"
+          }
+        },
+        "required": [
+          "path_a",
+          "path_b"
+        ]
+      },
+      "return_annotation": "str"
+    },
+    {
+      "name": "project_diff_batch",
+      "description": "Compare all matching .sb3 files across two folders.",
+      "parameters": [
+        {
+          "name": "folder_a",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "folder_b",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pattern",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "*.sb3"
+        },
+        {
+          "name": "recursive",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "folder_a": {
+            "type": "string"
+          },
+          "folder_b": {
+            "type": "string"
+          },
+          "pattern": {
+            "type": "string",
+            "default": "*.sb3"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "folder_a",
+          "folder_b"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_similarity",
+      "description": "Pairwise code & asset similarity check across a folder with optional starter template exclusion. format: json|text|csv|html.",
+      "parameters": [
+        {
+          "name": "folder",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "threshold",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default_expression": "SIMILARITY_DEFAULT_THRESHOLD"
+        },
+        {
+          "name": "exclude_template",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "pattern",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "*.sb3"
+        },
+        {
+          "name": "recursive",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "output_format",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "json"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "threshold": {
+            "type": "number"
+          },
+          "exclude_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "pattern": {
+            "type": "string",
+            "default": "*.sb3"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": false
+          },
+          "output_format": {
+            "type": "string",
+            "default": "json"
+          }
+        },
+        "required": [
+          "folder"
+        ]
+      },
+      "return_annotation": "str"
+    },
+    {
+      "name": "project_clean",
+      "description": "Preview (apply=False) or clean (apply=True) oversized vars/lists, orphan assets, dead blocks, unused state, and non-config comments.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "var_threshold",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default_expression": "DEFAULT_VAR_THRESHOLD"
+        },
+        {
+          "name": "list_threshold",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default_expression": "DEFAULT_LIST_THRESHOLD"
+        },
+        {
+          "name": "apply",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "output_path",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "prune_orphaned_assets",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "prune_orphan_blocks",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "prune_unused_state",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "strip_comments",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "var_threshold": {
+            "type": "integer"
+          },
+          "list_threshold": {
+            "type": "integer"
+          },
+          "apply": {
+            "type": "boolean",
+            "default": false
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "prune_orphaned_assets": {
+            "type": "boolean",
+            "default": false
+          },
+          "prune_orphan_blocks": {
+            "type": "boolean",
+            "default": false
+          },
+          "prune_unused_state": {
+            "type": "boolean",
+            "default": false
+          },
+          "strip_comments": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_autofix",
+      "description": "Diagnose (apply=False) or safely repair (apply=True) structural .sb3/.pmp corruption: Stage order, layerOrder, duplicate names, dangling block refs, parent pointers, and orphaned ZIP assets.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_editor",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "scratch"
+        },
+        {
+          "name": "apply",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "output_path",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target_editor": {
+            "type": "string",
+            "default": "scratch"
+          },
+          "apply": {
+            "type": "boolean",
+            "default": false
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "sprite_export",
+      "description": "Export a single sprite (JSON + referenced assets + used broadcasts) into a portable .sprite3 archive.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "output_sprite3",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "output_sprite3": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "output_sprite3"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "sprite_import",
+      "description": "Import a portable .sprite3 archive into an existing .sb3/.pmp project with collision-safe naming.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "sprite3_path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "sprite_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sprite3_path": {
+            "type": "string"
+          },
+          "sprite_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "sprite3_path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "stage_render_svg",
+      "description": "Pure-Python 480x360 Stage snapshot renderer (no Node/Playwright required). Renders backdrop, pen strokes, sprites, ghost opacity, speech bubbles, and monitors as SVG.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "use_live_vm",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "output_svg",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "use_live_vm": {
+            "type": "boolean",
+            "default": false
+          },
+          "output_svg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        }
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "asset_extract",
+      "description": "Extract a costume, backdrop, or sound from an .sb3/.pmp to disk or inline SVG/base64.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "asset_kind",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "output_file",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "asset_kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "output_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "asset_kind",
+          "name"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "scripts_list",
+      "description": "List top-level scripts on all targets (or one target) with positions, block counts, comments, and optional pseudocode.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "include_code",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "include_code": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "blocks_layout",
+      "description": "Auto-arrange top-level scripts into a clean non-overlapping grid layout.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "columns",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 3
+        },
+        {
+          "name": "col_gap",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 60
+        },
+        {
+          "name": "row_gap",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 60
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "columns": {
+            "type": "integer",
+            "default": 3
+          },
+          "col_gap": {
+            "type": "integer",
+            "default": 60
+          },
+          "row_gap": {
+            "type": "integer",
+            "default": 60
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "checkpoint_manage",
+      "description": "List, create, diff, restore, or prune snapshots inside .scratch_mcp_backups/.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "label",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "checkpoint_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "keep_latest",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 10
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "checkpoint_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "keep_latest": {
+            "type": "integer",
+            "default": 10
+          }
+        },
+        "required": [
+          "path",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "target_manage",
+      "description": "Create, inspect, duplicate, rename, delete, update, or reorder Stage/sprite targets.\naction: 'list'|'get'|'create'|'duplicate'|'rename'|'delete'|'update'|'reorder'.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "new_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "props",
+          "annotation": "Optional[dict[str, Any]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "index",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "new_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "props": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "state_manage",
+      "description": "Manage variables, lists, broadcasts, and stage monitors.\nkind: 'variable'|'list'|'broadcast'|'monitor'. action: 'list'|'create'|'update'|'rename'|'delete'.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "kind",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "new_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "value",
+          "annotation": "Any",
+          "schema": {},
+          "required": false,
+          "default": 0
+        },
+        {
+          "name": "is_cloud",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "items",
+          "annotation": "Optional[list[Any]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "monitor_opts",
+          "annotation": "Optional[dict[str, Any]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "new_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "value": {
+            "default": 0
+          },
+          "is_cloud": {
+            "type": "boolean",
+            "default": false
+          },
+          "items": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "monitor_opts": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "comment_manage",
+      "description": "Create, update, list, or delete attached/floating comments (guards TurboWarp // _twconfig_).",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "comment_id",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "block_id",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "text",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "x",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "y",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "width",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 200
+        },
+        {
+          "name": "height",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 120
+        },
+        {
+          "name": "minimized",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "force_delete_twconfig",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "comment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "block_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "text": {
+            "type": "string",
+            "default": ""
+          },
+          "x": {
+            "type": "number",
+            "default": 100
+          },
+          "y": {
+            "type": "number",
+            "default": 100
+          },
+          "width": {
+            "type": "number",
+            "default": 200
+          },
+          "height": {
+            "type": "number",
+            "default": 120
+          },
+          "minimized": {
+            "type": "boolean",
+            "default": false
+          },
+          "force_delete_twconfig": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "block_read_raw",
+      "description": "Inspect raw Scratch block AST JSON for a target, top-level hats only, or one block ID.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "top_level_only",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "block_id",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "top_level_only": {
+            "type": "boolean",
+            "default": false
+          },
+          "block_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "target"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "block_patch_ast",
+      "description": "Surgically patch a target's blocks via ops:\nadd_chain, insert_after, insert_before, duplicate_script, set_comment, update_block,\nupsert_block, delete_block, delete_script, replace_script, connect_next, set_input, set_field, move_top_level.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "ops",
+          "annotation": "list[dict[str, Any]]",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "required": true
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "ops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "ops"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "custom_block_add",
+      "description": "Create a complete 'My Blocks' custom procedure definition, prototype, argument reporters, and optional body chain.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "proccode",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "arg_names",
+          "annotation": "Optional[list[str]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "arg_defaults",
+          "annotation": "Optional[list[Any]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "warp",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "body_chain",
+          "annotation": "Optional[list[dict[str, Any]]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "x",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 0
+        },
+        {
+          "name": "y",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 0
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "proccode": {
+            "type": "string"
+          },
+          "arg_names": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "arg_defaults": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "warp": {
+            "type": "boolean",
+            "default": false
+          },
+          "body_chain": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "x": {
+            "type": "integer",
+            "default": 0
+          },
+          "y": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "proccode"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "costume_manage",
+      "description": "Manage costumes/backdrops (SVG string, local file, or base64). action: list, get_svg, upsert, rename, delete, reorder, set_current.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "new_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "source_svg",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "source_file",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "source_base64",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "data_format",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "rotation_center_x",
+          "annotation": "Optional[float]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "rotation_center_y",
+          "annotation": "Optional[float]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "bitmap_resolution",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "index",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "new_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source_svg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "data_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rotation_center_x": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rotation_center_y": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "bitmap_resolution": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "sound_manage",
+      "description": "Manage WAV/MP3 sound assets with automatic WAV sample rate/count parsing. action: list, upsert, rename, delete, reorder.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "new_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "source_file",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "source_base64",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "data_format",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "index",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "new_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "data_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "sound_generate_tone",
+      "description": "Synthesize a pure-stdlib 16-bit mono WAV sound effect (preset: beep|coin|jump|laser|hit|powerup|click) and optionally save or embed it into a sprite.",
+      "parameters": [
+        {
+          "name": "preset",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "waveform",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "square"
+        },
+        {
+          "name": "freq_start",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 440.0
+        },
+        {
+          "name": "freq_end",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 880.0
+        },
+        {
+          "name": "duration",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 0.2
+        },
+        {
+          "name": "volume",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 0.5
+        },
+        {
+          "name": "sample_rate",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 22050
+        },
+        {
+          "name": "output_wav",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "add_to_project",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "sound_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "waveform": {
+            "type": "string",
+            "default": "square"
+          },
+          "freq_start": {
+            "type": "number",
+            "default": 440.0
+          },
+          "freq_end": {
+            "type": "number",
+            "default": 880.0
+          },
+          "duration": {
+            "type": "number",
+            "default": 0.2
+          },
+          "volume": {
+            "type": "number",
+            "default": 0.5
+          },
+          "sample_rate": {
+            "type": "integer",
+            "default": 22050
+          },
+          "output_wav": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "add_to_project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "sound_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        }
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "font_manage",
+      "description": "Embed, list, or delete custom TTF/OTF/WOFF fonts inside the project archive.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "source_file",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "source_base64",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "data_format",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "data_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "extension_manage",
+      "description": "Manage official Scratch extensions and TurboWarp/PenguinMod custom URL extensions (guarded by allow_unsandboxed).",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "extension_id",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "extension_url",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "allow_unsandboxed",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "extension_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "extension_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "allow_unsandboxed": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "runtime_config",
+      "description": "Read/write TurboWarp & PenguinMod _twconfig_ stage comment (dimensions, FPS, maxClones, fencing, turbo, HQ pen).",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "get"
+        },
+        {
+          "name": "stage_width",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "stage_height",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "framerate",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "max_clones",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "fencing",
+          "annotation": "Optional[bool]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "misc_limits",
+          "annotation": "Optional[bool]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "turbo_mode",
+          "annotation": "Optional[bool]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "high_quality_pen",
+          "annotation": "Optional[bool]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "interpolation",
+          "annotation": "Optional[bool]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "default": "get"
+          },
+          "stage_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "stage_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "framerate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_clones": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fencing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "misc_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "turbo_mode": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "high_quality_pen": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "interpolation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "format_convert_and_lint",
+      "description": "Convert between .sb3 and .pmp while linting compatibility for 'scratch', 'turbowarp', or 'penguinmod'.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "output_path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_editor",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "scratch"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "target_editor": {
+            "type": "string",
+            "default": "scratch"
+          }
+        },
+        "required": [
+          "path",
+          "output_path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "goboscript_bridge",
+      "description": "Optional bridge to goboscript/sb2gs CLIs for text-based Scratch compilation. action: status, build, decompile.",
+      "parameters": [
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "path",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "out_dir",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "out_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_setup_sidecar",
+      "description": "Generate the Node.js TurboWarp/PenguinMod VM sidecar & package.json, and optionally run `npm install`.",
+      "parameters": [
+        {
+          "name": "runtime_dir",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "install",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "include_penguinmod",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "include_packager",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": true
+        },
+        {
+          "name": "include_scaffolding",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runtime_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "install": {
+            "type": "boolean",
+            "default": false
+          },
+          "include_penguinmod": {
+            "type": "boolean",
+            "default": false
+          },
+          "include_packager": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_scaffolding": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_load",
+      "description": "Load an .sb3/.pmp into the VM. engine: 'auto' (Node if ready, else built-in), 'builtin', 'turbowarp', or 'penguinmod'.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "engine",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "auto"
+        },
+        {
+          "name": "allow_remote_extensions",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "allowed_extension_urls",
+          "annotation": "Optional[list[str]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string",
+            "default": "auto"
+          },
+          "allow_remote_extensions": {
+            "type": "boolean",
+            "default": false
+          },
+          "allowed_extension_urls": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_control",
+      "description": "Control VM execution. action: 'green_flag', 'stop_all', 'reset', or 'step'.",
+      "parameters": [
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "frames",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 1
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "frames": {
+            "type": "integer",
+            "default": 1
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_input",
+      "description": "Inject user input: key_down, key_up, mouse_move, mouse_down, mouse_up, click_target, broadcast, or answer.",
+      "parameters": [
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "key",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "x",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 0
+        },
+        {
+          "name": "y",
+          "annotation": "float",
+          "schema": {
+            "type": "number"
+          },
+          "required": false,
+          "default": 0
+        },
+        {
+          "name": "target_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "message",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "text",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "x": {
+            "type": "number",
+            "default": 0
+          },
+          "y": {
+            "type": "number",
+            "default": 0
+          },
+          "target_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_run_until",
+      "description": "Step frames until a condition triggers: 'threads_idle', 'var_equals', or 'broadcast_seen'.",
+      "parameters": [
+        {
+          "name": "condition_type",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "Stage"
+        },
+        {
+          "name": "var_name",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "expected_value",
+          "annotation": "Any",
+          "schema": {},
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "max_frames",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 300
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "condition_type": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string",
+            "default": "Stage"
+          },
+          "var_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "expected_value": {
+            "default": null
+          },
+          "max_frames": {
+            "type": "integer",
+            "default": 300
+          }
+        },
+        "required": [
+          "condition_type"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_profile",
+      "description": "Report bounded opcode/block execution counts and static block coverage for the built-in VM; optional reset clears counters after the report.",
+      "parameters": [
+        {
+          "name": "top_n",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 30
+        },
+        {
+          "name": "reset",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "top_n": {
+            "type": "integer",
+            "default": 30
+          },
+          "reset": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_watch",
+      "description": "Watch one variable, list, or sprite property until it changes or matches a condition; returns only before/after values and a compact VM summary.",
+      "parameters": [
+        {
+          "name": "kind",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "condition",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "changed"
+        },
+        {
+          "name": "expected_value",
+          "annotation": "Any",
+          "schema": {},
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "max_frames",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 300
+        },
+        {
+          "name": "engine",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "active"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "condition": {
+            "type": "string",
+            "default": "changed"
+          },
+          "expected_value": {
+            "default": null
+          },
+          "max_frames": {
+            "type": "integer",
+            "default": 300
+          },
+          "engine": {
+            "type": "string",
+            "default": "active"
+          }
+        },
+        "required": [
+          "kind",
+          "target_name",
+          "name"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_debug",
+      "description": "Built-in VM debugger: set_breakpoints, clear_breakpoints, continue, frame_step, or inspect. Breakpoints pause before a block executes.",
+      "parameters": [
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "block_ids",
+          "annotation": "Optional[list[str]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "max_frames",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 300
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "block_ids": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_frames": {
+            "type": "integer",
+            "default": 300
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_inspect",
+      "description": "Inspect live VM state: 'summary', 'targets', 'variables', 'lists', 'threads', or 'all'.",
+      "parameters": [
+        {
+          "name": "what",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "all"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "what": {
+            "type": "string",
+            "default": "all"
+          }
+        }
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_run_test",
+      "description": "Run a declarative sequence of actions & assertions in one call (var, list_length, list_contains, prop, clone_count, threads_idle, broadcast_seen, log_contains).",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "steps",
+          "annotation": "list[dict[str, Any]]",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "required": true
+        },
+        {
+          "name": "engine",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "builtin"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "engine": {
+            "type": "string",
+            "default": "builtin"
+          }
+        },
+        "required": [
+          "path",
+          "steps"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_screenshot",
+      "description": "Render the project stage via @turbowarp/scaffolding in headless Playwright Chromium and save a PNG screenshot.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "output_png",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "frames",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 5
+        },
+        {
+          "name": "allow_remote_extensions",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "output_png": {
+            "type": "string"
+          },
+          "frames": {
+            "type": "integer",
+            "default": 5
+          },
+          "allow_remote_extensions": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "output_png"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_capture_svg",
+      "description": "Capture the current live built-in VM stage frame (including pen strokes, bubbles, and monitors) as SVG.",
+      "parameters": [
+        {
+          "name": "output_svg",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "output_svg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        }
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "vm_package",
+      "description": "Package an .sb3/.pmp into standalone HTML or ZIP via @turbowarp/packager in the Node.js sidecar.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "output_path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "html"
+        },
+        {
+          "name": "turbo",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "framerate",
+          "annotation": "Optional[int]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "title",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "default": "html"
+          },
+          "turbo": {
+            "type": "boolean",
+            "default": false
+          },
+          "framerate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "output_path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "costume_svg_edit",
+      "description": "Edit SVG costumes with batched recolor, size/viewBox, shape insertion, text, element removal, and transforms.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "costume_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "operations",
+          "annotation": "list[dict[str, Any]]",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "required": true
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "costume_name": {
+            "type": "string"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "costume_name",
+          "operations"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "sound_wav_process",
+      "description": "Edit embedded PCM WAV sounds: trim, reverse, volume, normalize, fade_in/out, append_silence.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "sound_name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "operations",
+          "annotation": "list[dict[str, Any]]",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "required": true
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "sound_name": {
+            "type": "string"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "sound_name",
+          "operations"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_notes",
+      "description": "Store/retrieve durable project decisions, architecture, invariants, TODOs, and known bugs in an adjacent JSON file (never inside the .sb3).",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "key",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "value",
+          "annotation": "Any",
+          "schema": {},
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "category",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "note"
+        },
+        {
+          "name": "max_items",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 100
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "value": {
+            "default": null
+          },
+          "category": {
+            "type": "string",
+            "default": "note"
+          },
+          "max_items": {
+            "type": "integer",
+            "default": 100
+          }
+        },
+        "required": [
+          "path",
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_context",
+      "description": "Get bounded compact project context (overview/scripts/state/dependencies/assets/diagnostics/all); metadata-only ZIP read and cached index.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "focus",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "overview"
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "query",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "include_code",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "max_items",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 30
+        },
+        {
+          "name": "max_chars",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 12000
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "focus": {
+            "type": "string",
+            "default": "overview"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "include_code": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_items": {
+            "type": "integer",
+            "default": 30
+          },
+          "max_chars": {
+            "type": "integer",
+            "default": 12000
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_trace",
+      "description": "Trace references to a variable, list, broadcast, custom procedure, or asset; symbol_id disambiguates same-named local/global variables/lists.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "kind",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "max_results",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "symbol_id",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_results": {
+            "type": "integer",
+            "default": 100
+          },
+          "symbol_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "name"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "script_explain",
+      "description": "Explain one script using pseudocode, block IDs, state reads/writes, broadcasts, procedures, and control-flow notes.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "script_id",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "max_chars",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 10000
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "script_id": {
+            "type": "string"
+          },
+          "max_chars": {
+            "type": "integer",
+            "default": 10000
+          }
+        },
+        "required": [
+          "path",
+          "target",
+          "script_id"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_impact_analysis",
+      "description": "Estimate scripts affected by proposed symbol changes; each change is {kind: variable|list|broadcast|procedure, name: ...}.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "changes",
+          "annotation": "list[dict[str, Any]]",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 100
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "max_results": {
+            "type": "integer",
+            "default": 100
+          }
+        },
+        "required": [
+          "path",
+          "changes"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_optimize",
+      "description": "Find measured cleanup/performance opportunities without changing the project.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_editor",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "scratch"
+        },
+        {
+          "name": "max_items",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 50
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target_editor": {
+            "type": "string",
+            "default": "scratch"
+          },
+          "max_items": {
+            "type": "integer",
+            "default": 50
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_generate_test_plan",
+      "description": "Build a trigger-based test inventory from actual event hats without inventing expected results.",
+      "parameters": [
+        {
+          "name": "path",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "max_scripts",
+          "annotation": "int",
+          "schema": {
+            "type": "integer"
+          },
+          "required": false,
+          "default": 100
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "max_scripts": {
+            "type": "integer",
+            "default": 100
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    },
+    {
+      "name": "project_edit",
+      "description": "Transactional multi-edit: plan performs begin+atomic apply+preview in one call; then commit or rollback. commit=true on plan saves after validation/tests.",
+      "parameters": [
+        {
+          "name": "action",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "path",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "transaction_id",
+          "annotation": "Optional[str]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "actions",
+          "annotation": "Optional[list[dict[str, Any]]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "allow_invalid",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "tests",
+          "annotation": "Optional[list[dict[str, Any]]]",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "engine",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "builtin"
+        },
+        {
+          "name": "detail",
+          "annotation": "str",
+          "schema": {
+            "type": "string"
+          },
+          "required": false,
+          "default": "compact"
+        },
+        {
+          "name": "commit",
+          "annotation": "bool",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false,
+          "default": false
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "transaction_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "actions": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "allow_invalid": {
+            "type": "boolean",
+            "default": false
+          },
+          "tests": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "engine": {
+            "type": "string",
+            "default": "builtin"
+          },
+          "detail": {
+            "type": "string",
+            "default": "compact"
+          },
+          "commit": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "return_annotation": "dict[str, Any]"
+    }
+  ],
+  "resources": [
+    {
+      "uri": "scratch://guide/ai-workflow",
+      "name": "ai_workflow_guide",
+      "description": "Token-efficient tool sequence and safety contract for AI project work.",
+      "return_annotation": "str"
+    },
+    {
+      "uri": "scratch://guide/debugging",
+      "name": "debugging_guide",
+      "description": "Explain supported built-in VM breakpoints, watches, profiler, and their limits.",
+      "return_annotation": "str"
+    },
+    {
+      "uri": "scratch://guide/block-dsl",
+      "name": "block_dsl_guide",
+      "description": "Reference cheatsheet for block_patch_ast add_chain declarative JSON syntax & vm_run_test.",
+      "return_annotation": "str"
+    },
+    {
+      "uri": "scratch://guide/opcodes",
+      "name": "opcodes_guide",
+      "description": "Live catalog of supported Scratch opcodes and dropdown menu shortcuts.",
+      "return_annotation": "str"
+    },
+    {
+      "uri": "scratch://guide/extensions",
+      "name": "extensions_guide",
+      "description": "Catalog of official Scratch 3 extensions.",
+      "return_annotation": "str"
+    },
+    {
+      "uri": "scratch://guide/sprite3",
+      "name": "sprite3_guide",
+      "description": "Guide for reusing sprites across projects with sprite_export and sprite_import.",
+      "return_annotation": "str"
+    },
+    {
+      "uri": "scratch://guide/testing",
+      "name": "testing_guide",
+      "description": "Reference schema for declarative vm_run_test steps and assertions.",
+      "return_annotation": "str"
+    }
+  ],
+  "limitations": [
+    "This manifest is statically derived from Python annotations and defaults.",
+    "It does not replace a live MCP tools/list handshake or SDK-generated schema snapshot.",
+    "Runtime behavior and editor compatibility require separate tests."
+  ]
+}
