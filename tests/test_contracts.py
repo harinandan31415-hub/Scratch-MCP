@@ -73,7 +73,7 @@ def build_server():
         }.issubset(set(manifest["tool_names"])))
 
 
-    def test_v4_source_contracts_match_frozen_baseline_when_available(self) -> None:
+    def test_v4_source_contracts_match_frozen_baseline(self) -> None:
         self.assertTrue(FROZEN_BASELINE.is_file(), "Frozen v4 contract baseline is required.")
         current = extract_contracts(LEGACY_SOURCE.read_text(encoding="utf-8"), LEGACY_SOURCE.name)
         frozen = json.loads(FROZEN_BASELINE.read_text(encoding="utf-8"))
