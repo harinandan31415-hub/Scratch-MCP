@@ -5,7 +5,7 @@
 - Reordered initialization so copying, fingerprinting, and project indexing finish before the transaction is registered.
 - Added exception cleanup so failures during transaction initialization remove the temporary work directory and do not leave an orphaned session.
 - Added regression tests for strict-workspace begin/rollback and injected index failure cleanup.
-- GitHub Actions run for test commit ce2433c is pending; treat this change as provisional until CI passes.
+- GitHub Actions run 51618678059 passed the full v5 regression workflow, including unittest discovery, legacy self-test, and generated bundle self-test.
 
 ## Next
 
