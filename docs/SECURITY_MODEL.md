@@ -80,3 +80,56 @@ semantics, read/write/output permissions, and a migration/compatibility
 profile. Enforcement must then occur at the application boundary and be
 rechecked immediately before persistence. The resolve/check sequence alone
 does not eliminate filesystem time-of-check/time-of-use races.
+
+
+## Workspace path policy configuration
+
+The compatibility resolver `ensure_file_path()` now delegates to the centralized
+v5 policy when the source package is present. Existing projects remain
+backward-compatible by default:
+
+- `SCRATCH_MCP_PATH_MODE=legacy` (default): preserve v4 unrestricted path resolution.
+- `SCRATCH_MCP_PATH_MODE=warn`: check configured roots, warn on escapes, and allow them during migration.
+- `SCRATCH_MCP_PATH_MODE=strict`: fail closed unless one or more roots are configured and every path is contained.
+
+Set `SCRATCH_MCP_WORKSPACE_ROOTS` to a path-separated list of existing directories.
+On Windows, separate roots with `;`; on Linux/macOS, use `:`. Relative project
+paths resolve beneath the first configured root. Absolute paths are permitted
+only when they resolve inside one of the configured roots.
+
+The effective mode and canonical roots are reported by `server_status` under
+`path_security`. A bare legacy script without the v5 package refuses strict
+mode rather than silently bypassing the policy. The generated single-file
+distribution must bundle the security modules before strict mode is advertised
+as supported there.
+
+## ZIP archive policy
+
+All ZIP loaders now validate the central directory before reading payloads:
+member names, traversal and absolute paths, backslashes, duplicate/case-colliding
+names, symlinks/special files, encrypted entries, supported compression,
+entry-count limits, per-member size, total expansion size, and extreme
+compression ratios. `project.json` and `sprite.json` use the existing JSON
+size limit. Unknown but safe editor-specific archive members are retained.
+No archive extraction to the filesystem is performed.
+
+This policy is shared by `ProjectStore.load`, `.sprite3` import, and the
+metadata-only cached project reader. Output archive member names are checked
+before writing. ZIP CRC verification still occurs when members are read and
+when generated archives are written.
+
+## Node sidecar process and dependency policy
+
+Sidecar installs require exact semantic-version pins through the existing
+`SCRATCH_MCP_*_VERSION` environment variables. When no lockfile exists, setup
+generates one from those exact pins without running install scripts, then runs
+`npm ci`; subsequent installs use the lockfile. Unpinned `latest` installs
+are refused when `install=true`.
+
+The persistent Node bridge has a bounded response timeout, validates response
+IDs, drains stdout on a dedicated reader thread, redirects stderr to a bounded-
+read diagnostic file rather than an unread pipe, and terminates/kills the
+process during timeout recovery or shutdown. npm and goboscript subprocesses
+use argument arrays (never a shell), explicit timeouts, and closed file
+descriptors. npm package lifecycle scripts still execute during `npm ci`;
+only install-time lockfile generation uses `--ignore-scripts`.
