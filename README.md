@@ -47,3 +47,9 @@ Node sidecar installation now requires exact version pins when
 `vm_setup_sidecar(install=true)` is used. Set the relevant
 `SCRATCH_MCP_*_VERSION` values and retain the generated
 `~/.scratch_mcp/sidecar/package-lock.json` for reproducible reinstallations.
+
+
+Custom extension URLs default to HTTPS. To deliberately permit plain HTTP
+extensions, set `SCRATCH_MCP_ALLOW_INSECURE_EXTENSION_HTTP=true`. This is
+separate from `allow_unsandboxed=true`, which is still required to register
+custom URL extensions.
