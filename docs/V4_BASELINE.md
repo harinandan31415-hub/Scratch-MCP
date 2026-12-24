@@ -58,3 +58,11 @@ Subsequent regression runs compare the freshly extracted manifest to this
 committed file. Contract drift therefore fails the tests until it is reviewed
 and the baseline is deliberately updated. The baseline is derived from source
 signatures; it is not yet a live MCP SDK-generated tools/list snapshot.
+
+
+## Runtime and security compatibility
+
+The original v4 tool signatures remain the compatibility contract. The shared
+path resolver is now active in the source-repository layout and preserves
+legacy behavior unless path mode is explicitly configured. Archive validation
+and sidecar process/dependency tests are part of the same Python regression job.
