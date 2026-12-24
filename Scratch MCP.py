@@ -455,6 +455,7 @@ try:
         path_policy_status as _path_policy_status,
         resolve_configured_path as _resolve_configured_path,
     )
+    from scratch_mcp.security.urls import validate_extension_url as _validate_extension_url
     _V5_SECURITY_AVAILABLE = True
     _V5_SECURITY_IMPORT_ERROR = None
 except ImportError as _security_exc:
@@ -467,6 +468,7 @@ except ImportError as _security_exc:
     _PathPolicyError = PermissionError
     _path_policy_status = None
     _resolve_configured_path = None
+    _validate_extension_url = None
 
 
 def ensure_file_path(path: str) -> pathlib.Path:
@@ -3536,9 +3538,17 @@ async function handle(method, params = {}) {
       const browser = await chromium.launch({ headless: true });
       try {
         const page = await browser.newPage({ viewport: { width: 520, height: 420 } });
+        const allowedExtensionUrls = new Set(
+          (params.allowedExtensionUrls || []).map((value) => new URL(value).href)
+        );
         await page.route('**/*', (route) => {
           const url = route.request().url();
-          if (url.startsWith('data:') || url.startsWith('about:') || params.allowRemoteExtensions) return route.continue();
+          if (url.startsWith('data:') || url.startsWith('about:')) return route.continue();
+          try {
+            if (allowedExtensionUrls.has(new URL(url).href)) return route.continue();
+          } catch (_) {
+            // Invalid or opaque request URLs remain blocked.
+          }
           return route.abort();
         });
         await page.setContent(`<!doctype html><html><body style="margin:0;background:#111"><div id="stage" style="width:480px;height:360px"></div><script>${scaffCode}</script></body></html>`);
@@ -5768,7 +5778,9 @@ def _impl_extension_manage(
         if extension_url:
             if not allow_unsandboxed:
                 raise ValueError("Custom URL extensions execute arbitrary JS in TurboWarp/PenguinMod. Pass allow_unsandboxed=True to explicitly register it.")
-            if not extension_url.startswith(("https://", "http://", "data:")):
+            if _validate_extension_url is not None:
+                extension_url = _validate_extension_url(extension_url)
+            elif not extension_url.startswith(("https://", "http://", "data:")):
                 raise ValueError("extension_url must start with https://, http://, or data:.")
             urls[extension_id] = extension_url
         if extension_id not in exts:
@@ -8938,11 +8950,14 @@ def build_server() -> Any:
             ACTIVE_VM_ENGINE = "builtin"
             return BUILTIN_VM.load(path)
         ACTIVE_VM_ENGINE = use_engine
+        validated_urls = allowed_extension_urls or []
+        if _validate_extension_url is not None:
+            validated_urls = [_validate_extension_url(url) for url in validated_urls]
         return NODE_SIDECAR.call("load", {
             "path": str(ensure_file_path(path)),
             "engine": use_engine,
             "allowRemoteExtensions": allow_remote_extensions,
-            "allowedExtensionUrls": allowed_extension_urls or [],
+            "allowedExtensionUrls": validated_urls,
         })
 
     @mcp.tool()
@@ -9124,11 +9139,17 @@ def build_server() -> Any:
     @mcp.tool()
     def vm_screenshot(path: str, output_png: str, frames: int = 5, allow_remote_extensions: bool = False) -> dict[str, Any]:
         """Render the project stage via @turbowarp/scaffolding in headless Playwright Chromium and save a PNG screenshot."""
+        project_data, _, _ = _load_project_json_cached(path)
+        project_extension_urls = list((project_data.get("extensionURLs") or {}).values())
+        allowed_urls = []
+        if allow_remote_extensions and _validate_extension_url is not None:
+            allowed_urls = [_validate_extension_url(url) for url in project_extension_urls]
         return NODE_SIDECAR.call("screenshot", {
             "path": str(ensure_file_path(path)),
             "outputPath": str(ensure_file_path(output_png)),
             "frames": frames,
             "allowRemoteExtensions": allow_remote_extensions,
+            "allowedExtensionUrls": allowed_urls,
         })
 
     @mcp.tool()
