@@ -14,7 +14,7 @@ Scratch MCP processes untrusted project files and may invoke third-party runtime
 ## Filesystem policy
 
 - Resolve paths and symlinks, then verify containment against configured roots.
-- Apply the same policy to source paths, output paths, temporary files, backups, checkpoints, notes, and sidecar files. Derived sibling paths (including notes files and backup directories) must be resolved and authorized too; an in-workspace symlink must not make an external target writable or readable.
+- Apply the same policy to source paths, output paths, temporary files, backups, checkpoints, notes, and sidecar files. Derived sibling paths (including notes files and backup directories) must be resolved and authorized too; an in-workspace symlink must not make an external target writable or readable. The legacy compatibility layer now routes these paths through ensure_file_path(), with strict-workspace symlink regression tests.
 - Reject device files, pipes, sockets, unexpected directories, and dangerous path forms when a regular file is expected.
 - Use atomic temporary files in the destination directory; validate destination policy before creating directories.
 - Avoid accidental overwrite; require a deliberate overwrite policy.

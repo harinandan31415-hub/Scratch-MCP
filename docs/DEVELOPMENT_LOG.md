@@ -25,4 +25,6 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Added test-first coverage for project-notes and backup-directory symlinks that resolve outside a strict workspace. The tests failed on test-only commit c24e932, reproducing both escapes.
 - Authorize the derived notes file and backup directory through ensure_file_path() before reading/writing/listing/pruning. The backup helper also authorizes its own destination directory so automatic saves cannot bypass the policy.
 - Extended coverage to automatic ProjectStore backups when the configured backup directory is an escaping symlink.
-- CI validation is pending for this audit fix; the broader path audit remains in progress.
+- Test-only commit c24e932 ran in GitHub Actions (51620946346) and failed exactly the two new symlink tests, reproducing both escapes.
+- Fix commit 6973097 passed push run 51621116004 and PR-synchronize run 51621122851. The workflow completed 87 unit tests, the v4 CLI/contract checks, legacy self-test, deterministic bundle build, and generated bundle self-test.
+- The broader path audit remains in progress; runtime-sidecar, import/export, temporary, and other derived-path boundaries still require review.
