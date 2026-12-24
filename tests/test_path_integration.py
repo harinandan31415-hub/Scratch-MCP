@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -89,6 +91,75 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             LEGACY.ProjectStore.save_atomic(str(good), project, assets, create_backup=False)
             _, saved_assets = LEGACY.ProjectStore.load(str(good))
             self.assertEqual(saved_assets["vendor/metadata.bin"], unknown)
+
+    @staticmethod
+    def _write_minimal_project(path: Path) -> None:
+        project = {
+            "targets": [{
+                "isStage": True,
+                "name": "Stage",
+                "variables": {},
+                "lists": {},
+                "blocks": {},
+                "comments": {},
+                "costumes": [],
+                "sounds": [],
+            }],
+            "monitors": [],
+            "extensions": [],
+        }
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("project.json", json.dumps(project))
+
+    def test_project_edit_transaction_works_inside_strict_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+                self.assertEqual(begun["status"], "open")
+                transaction_id = begun["transaction_id"]
+                work_dir = Path(LEGACY._EDIT_SESSIONS[transaction_id]["work_dir"])
+                self.assertTrue(work_dir.is_relative_to(workspace.resolve()))
+                self.assertTrue(work_dir.is_dir())
+                rolled_back = LEGACY._impl_project_edit_impl(
+                    "rollback", transaction_id=transaction_id
+                )
+                self.assertEqual(rolled_back["status"], "rolled_back")
+                self.assertFalse(work_dir.exists())
+                self.assertNotIn(transaction_id, LEGACY._EDIT_SESSIONS)
+
+    def test_project_edit_initialization_failure_cleans_up(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            before = set(LEGACY._EDIT_SESSIONS)
+            captured = {}
+
+            def fail_index(staged_path: str):
+                captured["staged_path"] = Path(staged_path)
+                raise RuntimeError("injected index failure")
+
+            with patch.dict(os.environ, env, clear=False):
+                with patch.object(LEGACY, "_get_project_index", side_effect=fail_index):
+                    with self.assertRaisesRegex(RuntimeError, "injected index failure"):
+                        LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+
+            self.assertEqual(set(LEGACY._EDIT_SESSIONS), before)
+            self.assertIn("staged_path", captured)
+            self.assertFalse(captured["staged_path"].parent.exists())
 
 if __name__ == "__main__":
     unittest.main()
