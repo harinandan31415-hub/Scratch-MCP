@@ -4,13 +4,25 @@ on:
   push:
     branches:
       - v5-foundation
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "**/*.md"
   pull_request:
     branches:
       - v5-foundation
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "**/*.md"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: scratch-mcp-v5-regression-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   v4-regression:
