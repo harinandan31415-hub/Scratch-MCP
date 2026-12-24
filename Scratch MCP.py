@@ -3543,7 +3543,7 @@ async function handle(method, params = {}) {
         );
         await page.route('**/*', (route) => {
           const url = route.request().url();
-          if (url.startsWith('data:') || url.startsWith('about:')) return route.continue();
+          if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('blob:')) return route.continue();
           try {
             if (allowedExtensionUrls.has(new URL(url).href)) return route.continue();
           } catch (_) {
