@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "Scratch MCP.py"
+SPEC = importlib.util.spec_from_file_location("scratch_mcp_sidecar_under_test", SOURCE)
+assert SPEC is not None and SPEC.loader is not None
+LEGACY = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(LEGACY)
+
+
+class SidecarSetupTests(unittest.TestCase):
+    def test_install_requires_exact_dependency_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
+            with patch.dict("os.environ", {}, clear=False):
+                for name in (
+                    "SCRATCH_MCP_SCRATCH_VM_VERSION",
+                    "SCRATCH_MCP_PACKAGER_VERSION",
+                ):
+                    import os
+                    os.environ.pop(name, None)
+                with self.assertRaisesRegex(ValueError, "exact x.y.z"):
+                    client.setup(install=True)
+
+    def test_install_generates_lock_and_uses_npm_ci(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td) / "runtime"
+            client = LEGACY.NodeSidecarClient(str(runtime))
+            commands: list[list[str]] = []
+
+            def fake_run(command, **kwargs):
+                commands.append(list(command))
+                if "--package-lock-only" in command:
+                    (runtime / "package-lock.json").write_text(
+                        json.dumps({"lockfileVersion": 3, "packages": {}}),
+                        encoding="utf-8",
+                    )
+                return subprocess.CompletedProcess(command, 0, stdout="ok\n", stderr="")
+
+            def fake_which(name):
+                return f"/fake/{name}" if name in {"npm", "node"} else None
+
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.shutil, "which", side_effect=fake_which
+            ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
+                result = client.setup(install=True)
+
+            self.assertTrue(result["npm_installed"])
+            self.assertTrue(result["lockfile_present"])
+            self.assertTrue(result["reproducible"])
+            self.assertEqual(len(commands), 2)
+            self.assertIn("--package-lock-only", commands[0])
+            self.assertIn("ci", commands[1])
+            package = json.loads((runtime / "package.json").read_text(encoding="utf-8"))
+            self.assertEqual(package["dependencies"]["scratch-vm"], "1.2.3")
+            self.assertEqual(package["dependencies"]["@turbowarp/packager"], "2.3.4")
+
+    def test_existing_runtime_without_lockfile_remains_loadable(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td)
+            (runtime / "sidecar.js").write_text("// sidecar", encoding="utf-8")
+            (runtime / "node_modules").mkdir()
+            client = LEGACY.NodeSidecarClient(str(runtime))
+            with patch.object(LEGACY.shutil, "which", return_value="/fake/node"):
+                self.assertTrue(client.is_ready())
+
+
+if __name__ == "__main__":
+    unittest.main()
