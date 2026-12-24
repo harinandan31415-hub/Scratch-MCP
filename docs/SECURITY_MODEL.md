@@ -133,3 +133,25 @@ process during timeout recovery or shutdown. npm and goboscript subprocesses
 use argument arrays (never a shell), explicit timeouts, and closed file
 descriptors. npm package lifecycle scripts still execute during `npm ci`;
 only install-time lockfile generation uses `--ignore-scripts`.
+
+
+## Extension URL and screenshot network policy
+
+Custom extension registration still requires the existing explicit
+`allow_unsandboxed=true` acknowledgement. Remote URLs must use HTTPS by
+default. Plain HTTP additionally requires
+`SCRATCH_MCP_ALLOW_INSECURE_EXTENSION_HTTP=true`. URL validation rejects
+credentials, local/internal hostnames, non-global literal IPs, malformed host
+forms, controls/backslashes, and oversized `data:` URLs.
+
+The VM loader still supports its explicit `allow_remote_extensions=true`
+override; this intentionally permits arbitrary remote extension loading and
+should be used only for trusted projects. The separate
+`allowed_extension_urls` input is validated as an exact allowlist.
+
+Screenshot rendering is more restrictive: it blocks arbitrary network
+requests. When `allow_remote_extensions=true`, only valid extension URLs
+already registered in that project are allowed; redirects to other hosts are
+blocked. Local `data:`, `about:`, and `blob:` resources remain available.
+The URL policy does not resolve DNS, so it cannot detect a public hostname
+that later resolves to a private address or changes through DNS rebinding.
