@@ -157,3 +157,20 @@ loads projects through `ProjectStore` and injects the existing pseudocode,
 monitor-label, TurboWarp-configuration, and extension-name helpers. Tests
 compare modular and fallback results using real temporary `.sb3` archives,
 and the portable bundle embeds the new module.
+
+
+## Similarity engine extraction
+
+\`src/scratch_mcp/similarity.py\` now owns starter-template filtering, weighted
+script fingerprints, costume/sound asset fingerprints, exact and fuzzy script
+matching, Jaccard asset similarity, and deterministic pairwise scoring. It
+operates only on already-extracted semantic project data; it does not scan
+folders, open archives, format reports, or register MCP tools.
+
+The compatibility server retains archive loading, folder discovery, load-error
+reporting, and JSON/text/CSV/HTML output. Its existing similarity entry point
+delegates the pure fingerprint and scoring work to the new module, while the
+previous in-file implementation remains available as a fallback. Regression
+tests compare modular and legacy reports across all supported formats, include
+an unreadable archive, and verify the portable single-file bundle embeds the
+same engine.

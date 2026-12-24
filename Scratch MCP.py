@@ -490,6 +490,14 @@ except ImportError as _semantic_diff_exc:
 else:
     _V5_SEMANTIC_DIFF_IMPORT_ERROR = None
 
+try:
+    import scratch_mcp.similarity as _v5_similarity
+except ImportError as _similarity_import_exc:
+    _v5_similarity = None
+    _V5_SIMILARITY_IMPORT_ERROR = str(_similarity_import_exc)
+else:
+    _V5_SIMILARITY_IMPORT_ERROR = None
+
 def ensure_file_path(path: str) -> pathlib.Path:
     if _resolve_configured_path is not None:
         return _resolve_configured_path(path)
@@ -3925,6 +3933,7 @@ def _impl_server_status() -> dict[str, Any]:
         "project_index_available": _v5_build_project_index is not None,
         "pseudocode_renderer_available": _v5_BuiltinPseudocodeRenderer is not None,
         "semantic_diff_available": _v5_semantic_diff is not None,
+        "similarity_engine_available": _v5_similarity is not None,
         "archive_validation_available": _validate_archive_infos is not None,
         "extension_url_validation_available": _validate_extension_url is not None,
         "path_security": _path_policy_status() if _path_policy_status is not None else {
@@ -4267,7 +4276,63 @@ def _impl_project_diff_batch(folder_a: str, folder_b: str, pattern: str = "*.sb3
     }
 
 
-def _impl_project_similarity(
+
+def _format_similarity_report(
+    root: pathlib.Path,
+    threshold: float,
+    load_errors: dict[str, str],
+    scores: list[dict[str, Any]],
+    output_format: str,
+) -> str:
+    fmt = output_format.lower()
+    if fmt == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["file_a", "file_b", "code_similarity_pct", "asset_similarity_pct", "overall_pct", "flagged"])
+        for s in scores:
+            w.writerow([s["file_a"], s["file_b"], f"{s['code_similarity']*100:.1f}", f"{s['asset_similarity']*100:.1f}", f"{s['overall']*100:.1f}", "yes" if s["flagged"] else ""])
+        return buf.getvalue()
+    if fmt == "text":
+        lines = [f"ScratchDiff Similarity Check ({root.name}), threshold={threshold*100:.0f}%"]
+        for s in scores:
+            mk = "!!" if s["flagged"] else "  "
+            lines.append(f"  {mk} {s['file_a']} <-> {s['file_b']}  overall={s['overall']*100:5.1f}% (code={s['code_similarity']*100:5.1f}%, assets={s['asset_similarity']*100:5.1f}%)")
+        return "\n".join(lines)
+    if fmt == "html":
+        esc = html_lib.escape
+        rows = []
+        for s in scores:
+            cls = "flag" if s["flagged"] else "ok"
+            pct = round(s["overall"] * 100, 1)
+            rows.append(
+                f"<tr class='{cls}'><td>{esc(s['file_a'])}</td><td>{esc(s['file_b'])}</td>"
+                f"<td>{s['code_similarity']*100:.1f}%</td><td>{s['asset_similarity']*100:.1f}%</td>"
+                f"<td><div class='bar'><span style='width:{min(100.0, pct)}%'></span></div> <b>{pct:.1f}%</b></td>"
+                f"<td>{'FLAGGED' if s['flagged'] else 'ok'}</td></tr>"
+            )
+        body = "".join(rows) or "<tr><td colspan='6'>Fewer than two matching projects found.</td></tr>"
+        return (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            f"<title>Similarity Report — {esc(root.name)}</title><style>"
+            ":root{color-scheme:dark;--bg:#0B0E11;--panel:#14191F;--border:#252E38;--text:#E7ECEF;--dim:#9BA5AE;--flag:#F16565;--ok:#3ED9C0}"
+            "body{margin:0;padding:28px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}"
+            "table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden}"
+            "th,td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left;font-size:13px}"
+            "th{color:var(--dim);font-size:11px;text-transform:uppercase}"
+            "tr.flag td:last-child{color:var(--flag);font-weight:700}"
+            "tr.ok td:last-child{color:var(--ok)}"
+            ".bar{display:inline-block;width:90px;height:8px;background:#0A0D10;border-radius:99px;vertical-align:middle;overflow:hidden;margin-right:6px}"
+            ".bar span{display:block;height:100%;background:var(--ok)}tr.flag .bar span{background:var(--flag)}"
+            f"</style></head><body><h1>Scratch Similarity Check: {esc(root.name)}</h1>"
+            f"<p style='color:var(--dim)'>Threshold: {threshold*100:.0f}% · Pairs: {len(scores)} · Flagged: {sum(1 for s in scores if s['flagged'])}</p>"
+            "<table><thead><tr><th>Project A</th><th>Project B</th><th>Code</th><th>Assets</th><th>Overall</th><th>Status</th></tr></thead>"
+            f"<tbody>{body}</tbody></table></body></html>"
+        )
+    return json.dumps({"folder": str(root), "threshold": threshold, "pair_count": len(scores), "flagged_count": sum(1 for s in scores if s["flagged"]), "load_errors": load_errors, "pairs": scores}, indent=2)
+
+
+
+def _legacy_impl_project_similarity(
     folder: str,
     threshold: float = SIMILARITY_DEFAULT_THRESHOLD,
     exclude_template: Optional[str] = None,
@@ -4388,51 +4453,65 @@ def _impl_project_similarity(
             })
     scores.sort(key=lambda s: -s["overall"])
 
-    fmt = output_format.lower()
-    if fmt == "csv":
-        buf = io.StringIO()
-        w = csv.writer(buf)
-        w.writerow(["file_a", "file_b", "code_similarity_pct", "asset_similarity_pct", "overall_pct", "flagged"])
-        for s in scores:
-            w.writerow([s["file_a"], s["file_b"], f"{s['code_similarity']*100:.1f}", f"{s['asset_similarity']*100:.1f}", f"{s['overall']*100:.1f}", "yes" if s["flagged"] else ""])
-        return buf.getvalue()
-    if fmt == "text":
-        lines = [f"ScratchDiff Similarity Check ({root.name}), threshold={threshold*100:.0f}%"]
-        for s in scores:
-            mk = "!!" if s["flagged"] else "  "
-            lines.append(f"  {mk} {s['file_a']} <-> {s['file_b']}  overall={s['overall']*100:5.1f}% (code={s['code_similarity']*100:5.1f}%, assets={s['asset_similarity']*100:5.1f}%)")
-        return "\n".join(lines)
-    if fmt == "html":
-        esc = html_lib.escape
-        rows = []
-        for s in scores:
-            cls = "flag" if s["flagged"] else "ok"
-            pct = round(s["overall"] * 100, 1)
-            rows.append(
-                f"<tr class='{cls}'><td>{esc(s['file_a'])}</td><td>{esc(s['file_b'])}</td>"
-                f"<td>{s['code_similarity']*100:.1f}%</td><td>{s['asset_similarity']*100:.1f}%</td>"
-                f"<td><div class='bar'><span style='width:{min(100.0, pct)}%'></span></div> <b>{pct:.1f}%</b></td>"
-                f"<td>{'FLAGGED' if s['flagged'] else 'ok'}</td></tr>"
-            )
-        body = "".join(rows) or "<tr><td colspan='6'>Fewer than two matching projects found.</td></tr>"
-        return (
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            f"<title>Similarity Report — {esc(root.name)}</title><style>"
-            ":root{color-scheme:dark;--bg:#0B0E11;--panel:#14191F;--border:#252E38;--text:#E7ECEF;--dim:#9BA5AE;--flag:#F16565;--ok:#3ED9C0}"
-            "body{margin:0;padding:28px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}"
-            "table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden}"
-            "th,td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left;font-size:13px}"
-            "th{color:var(--dim);font-size:11px;text-transform:uppercase}"
-            "tr.flag td:last-child{color:var(--flag);font-weight:700}"
-            "tr.ok td:last-child{color:var(--ok)}"
-            ".bar{display:inline-block;width:90px;height:8px;background:#0A0D10;border-radius:99px;vertical-align:middle;overflow:hidden;margin-right:6px}"
-            ".bar span{display:block;height:100%;background:var(--ok)}tr.flag .bar span{background:var(--flag)}"
-            f"</style></head><body><h1>Scratch Similarity Check: {esc(root.name)}</h1>"
-            f"<p style='color:var(--dim)'>Threshold: {threshold*100:.0f}% · Pairs: {len(scores)} · Flagged: {sum(1 for s in scores if s['flagged'])}</p>"
-            "<table><thead><tr><th>Project A</th><th>Project B</th><th>Code</th><th>Assets</th><th>Overall</th><th>Status</th></tr></thead>"
-            f"<tbody>{body}</tbody></table></body></html>"
+    return _format_similarity_report(root, threshold, load_errors, scores, output_format)
+
+
+
+def _impl_project_similarity(
+    folder: str,
+    threshold: float = SIMILARITY_DEFAULT_THRESHOLD,
+    exclude_template: Optional[str] = None,
+    pattern: str = "*.sb3",
+    recursive: bool = False,
+    output_format: str = "json",
+) -> str:
+    """Compare every project in a folder using the modular fingerprint engine."""
+    if _v5_similarity is None:
+        return _legacy_impl_project_similarity(
+            folder, threshold, exclude_template, pattern, recursive, output_format,
         )
-    return json.dumps({"folder": str(root), "threshold": threshold, "pair_count": len(scores), "flagged_count": sum(1 for s in scores if s["flagged"]), "load_errors": load_errors, "pairs": scores}, indent=2)
+
+    root = ensure_file_path(folder)
+    if not root.is_dir():
+        raise ValueError(f"Folder not found: {root}")
+    pattern_path = str(root / "**" / pattern) if recursive else str(root / pattern)
+    files = [
+        pathlib.Path(file_path)
+        for file_path in sorted(glob.glob(pattern_path, recursive=recursive))
+        if pathlib.Path(file_path).is_file()
+    ]
+
+    exclusions = _v5_similarity.EMPTY_TEMPLATE_EXCLUSIONS
+    if exclude_template:
+        template_raw, _ = ProjectStore.load(exclude_template)
+        template_project = _extract_diff_project(template_raw)
+        exclusions = _v5_similarity.build_template_exclusions(template_project)
+
+    fingerprints = []
+    load_errors: dict[str, str] = {}
+    for file_path in files:
+        relative_name = str(file_path.relative_to(root))
+        try:
+            raw_project, _ = ProjectStore.load(str(file_path))
+            extracted_project = _extract_diff_project(raw_project)
+            fingerprints.append(_v5_similarity.fingerprint_project(
+                relative_name,
+                extracted_project,
+                exclusions,
+                template_match_threshold=TEMPLATE_MATCH_THRESHOLD,
+            ))
+        except Exception as exc:
+            load_errors[relative_name] = str(exc)
+
+    scores = _v5_similarity.compare_fingerprints(
+        fingerprints,
+        threshold,
+        code_weight=CODE_SIMILARITY_WEIGHT,
+        asset_weight=ASSET_SIMILARITY_WEIGHT,
+        quick_ratio_floor=SIMILARITY_QUICK_RATIO_FLOOR,
+    )
+    return _format_similarity_report(root, threshold, load_errors, scores, output_format)
+
 
 
 def _scan_project_refs(data: dict[str, Any]) -> dict[str, Any]:
