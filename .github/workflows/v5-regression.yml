@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - v5-foundation
+      - v5-next
     paths-ignore:
       - "README.md"
       - "docs/**"
@@ -11,6 +12,7 @@ on:
   pull_request:
     branches:
       - v5-foundation
+      - v5-next
     paths-ignore:
       - "README.md"
       - "docs/**"
