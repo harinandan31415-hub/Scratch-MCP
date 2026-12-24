@@ -1,69 +1,113 @@
 # Roadmap
 
-Work should proceed in small verified releases, not a single risky rewrite.
+## Product north star
 
-## Stage 0 — Establish the baseline
-- Preserve v4.0.0 as a tagged/reference baseline.
-- Capture the 59 registered MCP tools, schemas, resources, and CLI behavior.
-- Run the existing self-test and record its result.
-- Create representative SB3, TurboWarp, PenguinMod, sprite3, SVG, audio, and malformed fixtures.
-- Add a capability inventory and known limitations.
+Enable AI to achieve the full range of meaningful editor outcomes available in Scratch, TurboWarp, and PenguinMod, while minimizing context size, unnecessary tool calls, execution cost, and risk of project damage.
 
-**Exit:** reproducible baseline and regression tests exist.
+Measure progress by **capability coverage, correctness, compatibility evidence, safety, and AI efficiency**—not by the number of tools.
 
-## Stage 1 — Security core
-- Central path authorization and workspace roots.
-- Resource budgets for archives, JSON, assets, block graphs, images, audio, and outputs.
-- Strict archive validation and duplicate-name handling.
-- Central network/extension policy.
-- Subprocess lifecycle, deadlines, bounded output, and process-isolation hooks.
-- HTTP localhost/authentication/client-isolation policy.
-- Unique backups and project-level locking.
+The modular Python package is the source of truth. A single-file build is optional and must not constrain development.
 
-**Exit:** security regression suite passes; unsafe operations fail closed.
+## Stage 0 — Preserve the recovered baseline
 
-## Stage 2 — Modular extraction without behavior loss
-- Create the package layout.
-- Extract cohesive modules while maintaining stable internal interfaces.
-- Move MCP registration to the public interface layer.
-- Add deterministic bundle generation.
-- Compare modular and generated distributions with the same tests.
+**Status: foundation present**
 
-**Exit:** no intentional feature regressions; bundle rebuild is deterministic.
+- Keep main as the original v4.0.0 upload.
+- Preserve v5-foundation and its 82 commits of work beyond the original main head.
+- Keep the frozen 59-tool / 7-resource v4 contract and existing regression workflow.
+- Use v5-next for the clarified product direction and subsequent work.
 
-## Stage 3 — Format and editor parity
-- Build a versioned capability registry for Scratch/TurboWarp/PenguinMod.
-- Audit block/opcode/field/input/mutation coverage.
-- Improve bitmap and vector costume workflows.
-- Expand sound editor capabilities.
-- Complete sprite/stage property and monitor semantics.
-- Improve extension and runtime settings compatibility.
-- Preserve editor-specific and unknown archive data.
+**Exit:** original behavior remains inspectable and the recovered v5 foundation remains reproducible.
 
-**Exit:** parity matrix has evidence and fixtures for each advertised capability.
+## Stage 1 — Correctness, data integrity, and security
 
-## Stage 4 — Runtime and testing parity
-- Harden real VM adapters.
-- Isolate runtime sessions per client/project.
-- Improve deterministic input, stepping, snapshots, debugging, and assertions.
-- Add cross-runtime golden tests and visual regression.
-- Clearly separate built-in VM approximations from real runtime behavior.
+**Next engineering priority**
 
-**Exit:** supported fixtures pass matching runtime smoke tests.
+- Fix project_edit staging under strict workspace mode; authorize and manage temporary workspaces centrally.
+- Ensure transaction initialization failure cannot leave registered sessions or temporary files behind.
+- Serialize commits per project. Perform optimistic fingerprint verification and replacement within the same per-project critical section.
+- Make backup names collision-resistant and verify backup contents.
+- Audit every path-bearing operation: source, output, import/export, backups, notes, checkpoints, temporary files, and sidecar runtime directories.
+- Replace model-controlled approval booleans for unsandboxed extensions with a genuine user authorization mechanism and persistent trust policy.
+- Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
+- Add adversarial, concurrent, interruption, rollback, and strict-mode integration tests.
 
-## Stage 5 — AI-native workflow
-- Consistent context references and stable object identifiers.
-- Plans with explicit read/write scope and risk summaries.
-- Change previews showing semantic and asset diffs.
-- Tests generated from project structure and user intent, without inventing expected outputs.
-- One-call workflows that remain inspectable and reversible.
-- Better error recovery and concise explanations.
+**Exit:** no known transaction data-loss race; workspace enforcement works for every file path; risky extension actions require real authorization; session isolation has tests.
 
-**Exit:** AI can complete multi-step project tasks with bounded context and transparent changes.
+## Stage 2 — Complete modular application architecture
 
-## Stage 6 — Release engineering
-- Locked Python and Node dependencies.
-- CI lint/type/test/security scans.
-- Reproducible modular package and generated single-file bundle.
-- Versioned migration notes and capability matrix.
-- Release artifacts and rollback instructions.
+- Keep the old single-file implementation as a frozen compatibility reference during migration.
+- Move MCP registration into thin interface modules.
+- Extract project persistence, transactions, block editing, target/state management, asset operations, runtime sessions, diagnostics, and packaging into cohesive services.
+- Define typed domain objects and versioned editor capability profiles.
+- Route legacy tool names through compatibility adapters to the new services.
+- Add parity tests that run the same fixtures against legacy and modular implementations.
+- Remove duplicate fallback implementations only after equivalent behavior is demonstrated.
+
+**Exit:** the modular package can run the full server and implement migrated capabilities without importing or executing the monolithic script.
+
+## Stage 3 — Capability registry and editor parity inventory
+
+- Enumerate meaningful operations exposed by Scratch, TurboWarp, and PenguinMod editors.
+- Build a versioned machine-readable capability registry by editor, version, format, opcode, field, input, mutation, asset type, and runtime feature.
+- Audit every block opcode and its serialization semantics, including extension-specific blocks.
+- Record support level, known limitations, tests, and runtime evidence for every capability.
+- Map missing or partial areas to specific implementation tasks.
+
+**Exit:** every target editor domain has a traceable capability inventory; no feature is called complete without evidence.
+
+## Stage 4 — Complete project editing capabilities
+
+- Complete project, Stage, sprite, layer, variable, list, broadcast, monitor, comment, and custom-procedure operations.
+- Complete block construction, mutation, connection, movement, deletion, cloning, and refactoring semantics.
+- Complete SVG/vector and raster/bitmap costume workflows.
+- Expand sound workflows, waveform operations, metadata, and supported formats.
+- Complete font and asset interchange workflows.
+- Preserve unknown project and editor metadata during every supported operation.
+
+**Exit:** all inventoried project-format/editor operations are implemented or have an explicit documented limitation.
+
+## Stage 5 — Runtime, debugging, and behavioral verification
+
+- Make Scratch, TurboWarp, and PenguinMod runtime adapters explicit and independently testable.
+- Replace process-global runtime state with client/project-scoped sessions.
+- Expand deterministic input simulation, stepping, state snapshots, breakpoints, watches, profiling, and screenshots where each engine supports them.
+- Build a real-runtime conformance suite for representative projects.
+- Define the built-in Python VM's supported opcode/semantics matrix; never present it as a complete replacement for real runtimes.
+- Test runtime configuration, extensions, packaging, and rendering against matching versions.
+
+**Exit:** runtime claims are backed by real-engine evidence and clear compatibility declarations.
+
+## Stage 6 — AI-native efficiency and reliability
+
+- Standardize compact response envelopes, error codes, stable references, and detail expansion.
+- Improve focused context retrieval, pagination, caching, dependency tracing, and change-aware indexing.
+- Add high-level plans that declare read/write scope, impact, risk, and verification requirements.
+- Make batch edits atomic, inspectable, resumable where safe, and reversible.
+- Generate test plans from project structure while never inventing expected results.
+- Measure tokens, tool calls, latency, memory, and success rate for representative AI tasks.
+- Optimize only against benchmarks so context reduction does not hide essential information.
+
+**Exit:** common multi-step tasks use fewer redundant calls and less context without reducing correctness.
+
+## Stage 7 — Distribution and release engineering
+
+- Provide a normal installable Python package with declared dependencies and supported-version policy.
+- Pin optional Node dependencies and retain lockfiles.
+- Add Windows and Linux CI, package-install tests, security scans, and release checks.
+- Publish versioned releases, migration notes, capability matrices, changelog, and recovery instructions.
+- Keep single-file generation only as an optional convenience target if it continues to provide value.
+
+**Exit:** reproducible installation and upgrades work without relying on a single-file upload workflow.
+
+## Immediate task order
+
+1. Add failing regression tests for strict-mode transaction initialization and concurrent commits.
+2. Fix transaction temporary-path authorization and exception cleanup.
+3. Add per-project commit locking and collision-resistant backups.
+4. Audit path authorization across all tools and external-process directories.
+5. Replace the extension approval boolean with a real authorization design.
+6. Isolate runtime sessions and transaction ownership.
+7. Begin modular extraction of the project store and editing service.
+
+Every task should be a small reviewed change with tests. Do not begin a broad rewrite or add low-value tools while these foundational guarantees are missing.
