@@ -8,7 +8,7 @@ incremental v4-to-v5 extraction.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 
 def _field_parts(value: Any) -> tuple[str, Optional[str]]:
