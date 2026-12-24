@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 import warnings
+from unittest.mock import patch
 from pathlib import Path
 
 from scratch_mcp.security import PathPolicy, PathPolicyError
