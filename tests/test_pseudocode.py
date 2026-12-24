@@ -79,7 +79,7 @@ class PseudocodeRendererTests(unittest.TestCase):
         ])
         self.assertEqual(
             by_id["math"]["code"],
-            "(( (NUM2)) + (7))",
+            "(((NUM2)) + (7))",
         )
 
     def test_unknown_extension_fields_and_inputs_are_preserved(self) -> None:
