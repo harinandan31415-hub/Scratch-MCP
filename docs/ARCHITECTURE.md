@@ -43,6 +43,7 @@ This retains the historic ChatGPT upload workflow while making the project maint
 src/scratch_mcp/
   __init__.py
   project_index.py
+  pseudocode.py
   __main__.py
   cli.py
   config.py
@@ -126,3 +127,17 @@ compatibility fallback for users who run the legacy script without the
 repository's `src/` tree. The portable single-file builder embeds the new
 module as well. Regression tests compare the extracted and fallback outputs
 against the same project data.
+
+## Pseudocode renderer extraction
+
+`src/scratch_mcp/pseudocode.py` now owns the built-in pseudocode renderer,
+opcode display templates, dropdown-menu catalog, and single-pass slot
+substitution logic. The module accepts Scratch project dictionaries and does
+not depend on file persistence or MCP registration.
+
+The compatibility server retains its previous renderer as a fallback, then
+selects the modular renderer whenever the package is available. The semantic
+project index continues to use the same renderer contract. Dedicated tests
+cover representative standard opcodes, unknown extension blocks, dropdown
+catalogs, and the single-pass rule that prevents inserted literal text from
+being interpreted as another template placeholder.
