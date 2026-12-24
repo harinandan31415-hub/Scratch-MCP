@@ -646,7 +646,7 @@ class ProjectStore:
 
         # Validate names before writing unknown or editor-specific asset entries.
         if _validate_output_archive_names is not None:
-            _validate_output_archive_names(assets.keys())
+            _validate_output_archive_names(["project.json", *assets.keys()])
 
         # Check every referenced costume/sound asset exists in assets dict
         missing = sorted(a for a in ProjectStore.referenced_assets(project_data) if a not in assets)
@@ -767,7 +767,7 @@ class ProjectStore:
             target.setdefault("broadcasts", {}).update(used_bcasts)
 
         if _validate_output_archive_names is not None:
-            _validate_output_archive_names(needed)
+            _validate_output_archive_names(["sprite.json", *needed])
         out = ensure_file_path(output_sprite3)
         out.parent.mkdir(parents=True, exist_ok=True)
         sprite_json = json.dumps(target, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -3632,7 +3632,7 @@ class NodeSidecarClient:
         if install:
             unpinned = {
                 name: version for name, version in deps.items()
-                if not re.fullmatch(r"\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?", version)
+                if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?", version)
             }
             if unpinned:
                 required = ", ".join(f"{name}={version_env[name]}" for name in unpinned)
@@ -3694,6 +3694,18 @@ class NodeSidecarClient:
                 lines.put(line)
         finally:
             lines.put(None)
+
+    def _stderr_tail(self) -> str:
+        if self._stderr_file is None:
+            return ""
+        try:
+            self._stderr_file.flush()
+            self._stderr_file.seek(0, os.SEEK_END)
+            end = self._stderr_file.tell()
+            self._stderr_file.seek(max(0, end - 2000), os.SEEK_SET)
+            return self._stderr_file.read()
+        except (OSError, ValueError):
+            return ""
 
     def _stop_process(self) -> None:
         proc = self._proc
@@ -3770,13 +3782,15 @@ class NodeSidecarClient:
                 self._stop_process()
                 raise TimeoutError(f"Node sidecar request {method!r} exceeded {timeout:g}s.") from exc
             if line is None:
+                err_tail = self._stderr_tail()
                 self._stop_process()
-                raise RuntimeError("Node sidecar exited without a response.")
+                raise RuntimeError(f"Node sidecar exited without a response. stderr={err_tail[-1500:]}")
             try:
                 resp = json.loads(line)
             except json.JSONDecodeError as exc:
+                err_tail = self._stderr_tail()
                 self._stop_process()
-                raise RuntimeError("Node sidecar returned invalid JSON-RPC output.") from exc
+                raise RuntimeError(f"Node sidecar returned invalid JSON-RPC output. stderr={err_tail[-1000:]}") from exc
             if not isinstance(resp, dict):
                 self._stop_process()
                 raise RuntimeError("Node sidecar returned a non-object JSON-RPC response.")
