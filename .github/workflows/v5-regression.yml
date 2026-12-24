@@ -18,10 +18,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out v5-foundation
-        uses: actions/checkout@v4
+      - name: Download exact source files from the triggered commit
+        uses: actions/github-script@v7
         with:
-          ref: v5-foundation
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const files = [
+              "Scratch MCP.py",
+              "src/scratch_mcp/__init__.py",
+              "src/scratch_mcp/contracts.py",
+              "tools/capture_v4_contracts.py",
+              "tests/test_contracts.py"
+            ];
+            for (const file of files) {
+              const response = await github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path: file,
+                ref: context.sha
+              });
+              const entry = response.data;
+              if (Array.isArray(entry) || entry.type !== "file" || !entry.content) {
+                throw new Error(`Expected a file with inline content: ${file}`);
+              }
+              const destination = path.join(process.env.GITHUB_WORKSPACE, file);
+              fs.mkdirSync(path.dirname(destination), { recursive: true });
+              fs.writeFileSync(destination, Buffer.from(entry.content, "base64"));
+              core.info(`Downloaded ${file} (${entry.size} bytes)`);
+            }
 
       - name: Set up Python
         uses: actions/setup-python@v5
