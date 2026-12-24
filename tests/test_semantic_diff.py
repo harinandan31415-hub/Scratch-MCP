@@ -89,8 +89,8 @@ def write_sb3(path: Path, project: dict) -> None:
 
 class SemanticDiffPrimitiveTests(unittest.TestCase):
     def test_item_matching_covers_all_states(self) -> None:
-        before = [semantic_diff.DiffItem("same", (0, 0)), semantic_diff.DiffItem("move", (0, 0)), semantic_diff.DiffItem("alpha beta", (0, 0)), semantic_diff.DiffItem("only old", (0, 0))]
-        after = [semantic_diff.DiffItem("same", (0, 0)), semantic_diff.DiffItem("move", (30, 0)), semantic_diff.DiffItem("alpha gamma", (0, 0)), semantic_diff.DiffItem("only new", (0, 0))]
+        before = [semantic_diff.DiffItem("same", (0, 0)), semantic_diff.DiffItem("move", (0, 0)), semantic_diff.DiffItem("alpha beta", (0, 0)), semantic_diff.DiffItem("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", (0, 0))]
+        after = [semantic_diff.DiffItem("same", (0, 0)), semantic_diff.DiffItem("move", (30, 0)), semantic_diff.DiffItem("alpha gamma", (0, 0)), semantic_diff.DiffItem("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", (0, 0))]
         self.assertEqual({s for s, _, _ in semantic_diff.match_diff_items(before, after)}, {"same", "moved", "modified", "removed", "added"})
 
     def test_collapsed_line_diff_preserves_context(self) -> None:
