@@ -471,6 +471,15 @@ except ImportError as _security_exc:
     _validate_extension_url = None
 
 
+
+try:
+    from scratch_mcp.project_index import build_project_index as _v5_build_project_index
+except ImportError as _index_import_exc:
+    _v5_build_project_index = None
+    _V5_PROJECT_INDEX_IMPORT_ERROR = str(_index_import_exc)
+else:
+    _V5_PROJECT_INDEX_IMPORT_ERROR = None
+
 def ensure_file_path(path: str) -> pathlib.Path:
     if _resolve_configured_path is not None:
         return _resolve_configured_path(path)
@@ -3844,6 +3853,7 @@ def _impl_server_status() -> dict[str, Any]:
         "goboscript_available": shutil.which("goboscript") is not None,
         "sb2gs_available": shutil.which("sb2gs") is not None,
         "security_modules_available": _V5_SECURITY_AVAILABLE,
+        "project_index_available": _v5_build_project_index is not None,
         "archive_validation_available": _validate_archive_infos is not None,
         "extension_url_validation_available": _validate_extension_url is not None,
         "path_security": _path_policy_status() if _path_policy_status is not None else {
@@ -7539,6 +7549,8 @@ def _iter_input_primitive_slots(inputs: dict[str, Any]):
 
 def _build_project_index(data: dict[str, Any]) -> dict[str, Any]:
     """Build a compact semantic index in one pass for traces and context tools."""
+    if _v5_build_project_index is not None:
+        return _v5_build_project_index(data, BuiltinPseudocodeRenderer)
     stage = next((t for t in data.get("targets", []) if t.get("isStage")), {})
     global_vars = stage.get("variables") or {}
     global_lists = stage.get("lists") or {}
