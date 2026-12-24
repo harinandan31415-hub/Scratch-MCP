@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import json
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -160,6 +162,146 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertEqual(set(LEGACY._EDIT_SESSIONS), before)
             self.assertIn("staged_path", captured)
             self.assertFalse(captured["staged_path"].parent.exists())
+
+
+    def test_concurrent_project_edit_commits_are_serialized(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project_path = Path(td) / "concurrent.sb3"
+            self._write_minimal_project(project_path)
+
+            first = LEGACY._impl_project_edit("begin", path=str(project_path))
+            second = LEGACY._impl_project_edit("begin", path=str(project_path))
+            first_id = first["transaction_id"]
+            second_id = second["transaction_id"]
+
+            for transaction_id, sprite_name in (
+                (first_id, "FirstCommit"),
+                (second_id, "SecondCommit"),
+            ):
+                staged = LEGACY._impl_project_edit(
+                    "apply",
+                    transaction_id=transaction_id,
+                    actions=[{
+                        "op": "target_manage",
+                        "params": {"action": "create", "name": sprite_name},
+                    }],
+                )
+                self.assertEqual(staged["status"], "staged")
+
+            original_fingerprint = LEGACY._project_fingerprint
+            first_entered = threading.Event()
+            release_first = threading.Event()
+            second_entered = threading.Event()
+            paused = set()
+            paused_lock = threading.Lock()
+
+            def controlled_fingerprint(target_path: str) -> str:
+                thread_name = threading.current_thread().name
+                if thread_name == "second-commit":
+                    second_entered.set()
+                elif thread_name == "first-commit":
+                    with paused_lock:
+                        should_pause = thread_name not in paused
+                        paused.add(thread_name)
+                    if should_pause:
+                        first_entered.set()
+                        if not release_first.wait(timeout=5):
+                            raise TimeoutError("test did not release the first commit")
+                return original_fingerprint(target_path)
+
+            results: dict[str, object] = {}
+
+            def commit(key: str, transaction_id: str) -> None:
+                try:
+                    results[key] = LEGACY._impl_project_edit(
+                        "commit", transaction_id=transaction_id
+                    )
+                except Exception as exc:
+                    results[key] = exc
+
+            first_thread = threading.Thread(
+                target=commit, args=("first", first_id), name="first-commit"
+            )
+            second_thread = threading.Thread(
+                target=commit, args=("second", second_id), name="second-commit"
+            )
+            with patch.object(
+                LEGACY, "_project_fingerprint", side_effect=controlled_fingerprint
+            ):
+                first_thread.start()
+                self.assertTrue(first_entered.wait(timeout=2))
+                second_thread.start()
+                try:
+                    self.assertFalse(
+                        second_entered.wait(timeout=0.25),
+                        "a second commit reached fingerprint verification while "
+                        "the first commit held the project commit section",
+                    )
+                finally:
+                    release_first.set()
+                    first_thread.join(timeout=5)
+                    second_thread.join(timeout=5)
+
+            self.assertFalse(first_thread.is_alive(), "first commit thread did not finish")
+            self.assertFalse(second_thread.is_alive(), "second commit thread did not finish")
+            self.assertEqual(results.get("first", {}).get("status"), "committed")
+            self.assertIsInstance(results.get("second"), RuntimeError)
+            self.assertIn("changed after edit_begin", str(results.get("second")))
+
+            saved_project, _ = LEGACY.ProjectStore.load(str(project_path))
+            saved_names = {target["name"] for target in saved_project["targets"]}
+            self.assertIn("FirstCommit", saved_names)
+            self.assertNotIn("SecondCommit", saved_names)
+            LEGACY._impl_project_edit("rollback", transaction_id=second_id)
+
+    def test_project_backups_are_unique_and_preserve_verified_bytes(self) -> None:
+        class FixedDateTime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 24, 12, 34, 56, tzinfo=tz)
+
+        with tempfile.TemporaryDirectory() as td:
+            project_path = Path(td) / "backup.sb3"
+            self._write_minimal_project(project_path)
+            original_bytes = project_path.read_bytes()
+
+            with patch.object(LEGACY.datetime, "datetime", FixedDateTime):
+                data, assets = LEGACY.ProjectStore.load(str(project_path))
+                first_save = LEGACY.ProjectStore.save_atomic(
+                    str(project_path), data, assets, create_backup=True
+                )
+                first_saved_bytes = project_path.read_bytes()
+
+                data, assets = LEGACY.ProjectStore.load(str(project_path))
+                data["targets"][0]["name"] = "StageAfterFirstSave"
+                second_save = LEGACY.ProjectStore.save_atomic(
+                    str(project_path), data, assets, create_backup=True
+                )
+
+                first_backup = Path(first_save["backup_path"])
+                second_backup = Path(second_save["backup_path"])
+                self.assertNotEqual(first_backup, second_backup)
+                self.assertEqual(first_backup.read_bytes(), original_bytes)
+                self.assertEqual(second_backup.read_bytes(), first_saved_bytes)
+
+                for backup in (first_backup, second_backup):
+                    with zipfile.ZipFile(backup, "r") as archive:
+                        self.assertIsNone(archive.testzip())
+
+                current_bytes = project_path.read_bytes()
+                manual_one = Path(
+                    LEGACY._impl_checkpoint_manage(
+                        str(project_path), "create", label="manual"
+                    )["created"]
+                )
+                manual_two = Path(
+                    LEGACY._impl_checkpoint_manage(
+                        str(project_path), "create", label="manual"
+                    )["created"]
+                )
+                self.assertNotEqual(manual_one, manual_two)
+                self.assertEqual(manual_one.read_bytes(), current_bytes)
+                self.assertEqual(manual_two.read_bytes(), current_bytes)
 
 if __name__ == "__main__":
     unittest.main()
