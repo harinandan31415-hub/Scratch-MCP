@@ -363,5 +363,12 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     LEGACY._impl_checkpoint_manage(str(project_path), "list")
 
+                data, assets = LEGACY.ProjectStore.load(str(project_path))
+                with self.assertRaises(PermissionError):
+                    LEGACY.ProjectStore.save_atomic(
+                        str(project_path), data, assets, create_backup=True
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

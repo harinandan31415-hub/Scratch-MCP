@@ -634,6 +634,7 @@ def _create_project_backup(
 ) -> pathlib.Path:
     """Create an exclusive, collision-resistant backup and verify its exact bytes."""
     source = ensure_file_path(str(source))
+    backup_dir = ensure_file_path(str(backup_dir))
     safe_label = re.sub(r"[^A-Za-z0-9_-]", "", label or "")[:32]
     with _project_sync_lock(source):
         if not source.is_file():
@@ -6710,7 +6711,7 @@ def _impl_checkpoint_manage(
 ) -> dict[str, Any]:
     """List, create, diff, restore, or prune snapshots inside .scratch_mcp_backups/."""
     p = ensure_file_path(path)
-    bdir = p.parent / BACKUP_DIR_NAME
+    bdir = ensure_file_path(str(p.parent / BACKUP_DIR_NAME))
     bdir.mkdir(parents=True, exist_ok=True)
     files = sorted(
         (f for f in bdir.iterdir() if f.is_file() and f.name.startswith(f"{p.stem}.") and f.suffix == p.suffix),
@@ -7608,7 +7609,7 @@ def _project_notes_path(path: str) -> pathlib.Path:
     project = ensure_file_path(path)
     if not project.is_file():
         raise FileNotFoundError(project)
-    return project.with_name(project.name + ".scratch-mcp-notes.json")
+    return ensure_file_path(str(project.with_name(project.name + ".scratch-mcp-notes.json")))
 
 
 def _impl_project_notes(

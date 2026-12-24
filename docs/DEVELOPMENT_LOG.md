@@ -19,3 +19,10 @@
 ## Next
 
 Audit central path authorization across every tool and sidecar, then replace model-supplied extension approval flags and isolate runtime sessions by client/project.
+
+## 2026-12-24 — Derived-path workspace audit
+
+- Added test-first coverage for project-notes and backup-directory symlinks that resolve outside a strict workspace. The tests failed on test-only commit c24e932, reproducing both escapes.
+- Authorize the derived notes file and backup directory through ensure_file_path() before reading/writing/listing/pruning. The backup helper also authorizes its own destination directory so automatic saves cannot bypass the policy.
+- Extended coverage to automatic ProjectStore backups when the configured backup directory is an escaping symlink.
+- CI validation is pending for this audit fix; the broader path audit remains in progress.
