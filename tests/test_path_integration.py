@@ -13,6 +13,8 @@ SOURCE = ROOT / "Scratch MCP.py"
 SPEC = importlib.util.spec_from_file_location("scratch_mcp_legacy_under_test", SOURCE)
 assert SPEC is not None and SPEC.loader is not None
 LEGACY = importlib.util.module_from_spec(SPEC)
+import sys
+sys.modules[SPEC.name] = LEGACY
 SPEC.loader.exec_module(LEGACY)
 
 
