@@ -474,8 +474,10 @@ except ImportError as _security_exc:
 
 try:
     from scratch_mcp.project_index import build_project_index as _v5_build_project_index
+    from scratch_mcp.pseudocode import BuiltinPseudocodeRenderer as _v5_BuiltinPseudocodeRenderer
 except ImportError as _index_import_exc:
     _v5_build_project_index = None
+    _v5_BuiltinPseudocodeRenderer = None
     _V5_PROJECT_INDEX_IMPORT_ERROR = str(_index_import_exc)
 else:
     _V5_PROJECT_INDEX_IMPORT_ERROR = None
@@ -1157,6 +1159,12 @@ class BuiltinPseudocodeRenderer:
             else:
                 out.append(part)
         return "".join(out).strip()
+
+
+# The modular renderer is canonical in the source distribution. Keep the
+# original class above as a fallback for users running this file by itself.
+if _v5_BuiltinPseudocodeRenderer is not None:
+    BuiltinPseudocodeRenderer = _v5_BuiltinPseudocodeRenderer
 
 
 # ---------------------------------------------------------------------------
@@ -3854,6 +3862,7 @@ def _impl_server_status() -> dict[str, Any]:
         "sb2gs_available": shutil.which("sb2gs") is not None,
         "security_modules_available": _V5_SECURITY_AVAILABLE,
         "project_index_available": _v5_build_project_index is not None,
+        "pseudocode_renderer_available": _v5_BuiltinPseudocodeRenderer is not None,
         "archive_validation_available": _validate_archive_infos is not None,
         "extension_url_validation_available": _validate_extension_url is not None,
         "path_security": _path_policy_status() if _path_policy_status is not None else {
