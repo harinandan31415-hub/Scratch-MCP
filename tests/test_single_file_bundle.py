@@ -121,20 +121,6 @@ import zipfile
 
 bundle = pathlib.Path(sys.argv[1]).resolve()
 assert not (bundle.parent / "src").exists()
-namespace = runpy.run_path(str(bundle))
-
-assert namespace["_V5_SECURITY_AVAILABLE"] is True
-status = namespace["_impl_server_status"]()
-assert status["security_modules_available"] is True
-assert status["archive_validation_available"] is True
-assert status["extension_url_validation_available"] is True
-assert status["path_security"]["mode"] == "strict"
-assert status["path_security"]["enforced"] is True
-
-assert sys.modules["scratch_mcp.security.paths"].__file__.startswith(
-    "<scratch-mcp-embedded>/"
-)
-
 with tempfile.TemporaryDirectory() as temporary:
     base = pathlib.Path(temporary)
     workspace = base / "workspace"
@@ -143,6 +129,19 @@ with tempfile.TemporaryDirectory() as temporary:
     outside.mkdir()
     os.environ["SCRATCH_MCP_PATH_MODE"] = "strict"
     os.environ["SCRATCH_MCP_WORKSPACE_ROOTS"] = str(workspace)
+
+    namespace = runpy.run_path(str(bundle))
+    assert namespace["_V5_SECURITY_AVAILABLE"] is True
+    status = namespace["_impl_server_status"]()
+    assert status["security_modules_available"] is True
+    assert status["archive_validation_available"] is True
+    assert status["extension_url_validation_available"] is True
+    assert status["path_security"]["mode"] == "strict"
+    assert status["path_security"]["enforced"] is True
+
+    assert sys.modules["scratch_mcp.security.paths"].__file__.startswith(
+        "<scratch-mcp-embedded>/"
+    )
 
     allowed = namespace["ensure_file_path"](str(workspace / "allowed.sb3"))
     assert allowed == (workspace / "allowed.sb3").resolve()
