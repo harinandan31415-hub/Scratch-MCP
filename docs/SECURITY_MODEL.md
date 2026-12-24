@@ -155,3 +155,16 @@ already registered in that project are allowed; redirects to other hosts are
 blocked. Local `data:`, `about:`, and `blob:` resources remain available.
 The URL policy does not resolve DNS, so it cannot detect a public hostname
 that later resolves to a private address or changes through DNS rebinding.
+
+
+## Portable single-file distribution caveat
+
+The security integration is active when running from the repository/source
+layout, where `src/scratch_mcp/security` is available. If only the legacy
+`Scratch MCP.py` is copied without that package, `server_status` reports
+`security_modules_available=false`, `archive_validation_available=false`,
+and `extension_url_validation_available=false`. In that case path mode
+`strict` fails closed, while archive and URL handling retain their legacy
+fallback behavior. Do not treat that standalone copy as having the v5 security
+baseline. The deterministic bundler must embed the security package before a
+portable distribution is called v5-secure.
