@@ -22,7 +22,7 @@ def validate_extension_url(value: str, *, allow_http: bool | None = None,
     """
     if (
         not isinstance(value, str) or not value or len(value) > 8192
-        or any(ord(char) <= 32 or ord(char) == 127 or char == "\\\\" for char in value)
+        or any(ord(char) <= 32 or ord(char) == 127 or char == chr(92) for char in value)
     ):
         raise ExtensionURLError("Extension URL must be a bounded string without whitespace, controls, or backslashes.")
     if value.lower().startswith("data:"):
