@@ -48,6 +48,7 @@ jobs:
               "tools/capture_v4_contracts.py",
               "tools/build_single_file.py",
               "tests/test_single_file_bundle.py",
+              "tests/test_project_index.py",
               "tests/test_contracts.py",
               "tests/test_path_policy.py",
               "tests/test_archive_security.py",
