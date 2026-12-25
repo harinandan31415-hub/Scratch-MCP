@@ -34,7 +34,9 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Add no-follow archive reads, same-directory atomic ProjectStore publication, and exclusive SHA-256-verified backup creation using POSIX descriptor-relative and native Windows handle-relative helpers.
 - [x] Add path-swap regressions for ProjectStore load/save, notes read/write, fingerprint/cached project reads, transaction-begin staging, batch snapshot/rollback, directory-relative snapshot-file deletion, and recursive transaction-directory cleanup.
 - [x] Make recursive transaction cleanup parent-anchor-relative: POSIX uses shutil.rmtree(..., dir_fd=...) only with CPython's symlink-attack-resistant fd implementation; Windows enumerates and deletes children by retained native handles and never traverses reparse points. Cleanup errors remain observable and retryable where a session exists.
-- [ ] Complete the remaining direct-write and path-reopen audit. Notes, fingerprints, cached project reads, transaction-begin staging, Python-generated sidecar.js/package.json publication, batch snapshot/rollback data movement, snapshot-file deletion, and recursive transaction-directory cleanup now use shared security primitives. Runtime-root creation, npm-managed package-lock.json/node_modules writes and process cwd handling remain under review.
+- [x] Create and authorize the host-managed runtime root using descriptor-relative POSIX or native Windows directory-handle traversal; publish sidecar.js/package.json through the same retained root anchor.
+- [x] Anchor npm lockfile generation, npm ci, and Node sidecar startup to the retained runtime directory: POSIX passes `/proc/self/fd/<fd>` through exec; Windows retains the full ancestor handle chain until process creation returns. Strict mode fails closed without a safe cwd mechanism; non-strict modes preserve the pathname fallback.
+- [ ] Complete the remaining direct-write and path-reopen audit. Notes, fingerprints, cached project reads, transaction-begin staging, Python-generated sidecar.js/package.json publication, batch snapshot/rollback data movement, snapshot-file deletion, recursive transaction-directory cleanup, runtime-root creation, and npm/Node subprocess cwd selection now use shared security primitives. npm still manages package-lock.json and node_modules child-entry writes by pathname; same-user child-entry races after preflight remain a narrower open concern.
 - [x] Implement native Windows handle-relative/reparse-point protection for the shared path helpers. Strict Windows workspace mode fails closed if this backend is unavailable; platforms without either native backend retain a best-effort fallback.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [ ] Enforce remote-extension redirect and DNS/network policy at connection time.
@@ -111,7 +113,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Audit runtime-root creation and npm-managed package-lock.json/node_modules writes and process cwd handling.
+1. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary; exact starting-URL trust alone is insufficient.
 2. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary; exact starting-URL trust alone is insufficient.
 3. Isolate runtime sessions and transaction ownership by client and project.
 4. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
