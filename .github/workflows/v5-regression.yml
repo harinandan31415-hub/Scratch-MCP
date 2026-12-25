@@ -65,7 +65,8 @@ jobs:
               "tests/test_extension_urls.py",
               "tests/test_extension_network_guard.py",
               "tests/test_sidecar_protocol.py",
-              "tests/test_transaction_ownership.py"
+              "tests/test_transaction_ownership.py tests/test_mcp_runtime_integration.py",
+              "tests/test_mcp_runtime_integration.py"
             ];
             for (const file of files) {
               const response = await github.rest.repos.getContent({
@@ -106,6 +107,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Install pinned MCP SDK for authenticated transport integration tests
+        run: python -m pip install "mcp==2.4.1"
 
       - name: Compile legacy and modular Python sources
         run: |
