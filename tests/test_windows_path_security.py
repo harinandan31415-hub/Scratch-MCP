@@ -181,6 +181,29 @@ class WindowsPathSecurityTests(unittest.TestCase):
         self.assertEqual(outside_file.read_bytes(), b"external secret")
 
 
+    def test_atomic_output_blocks_parent_rename_outside_workspace(self) -> None:
+        self._native_component_opener()
+        parent = self.workspace / "exports"
+        parent.mkdir()
+        destination = parent / "project.sb3"
+        moved_parent = self.outside / "moved-exports"
+        moved = False
+
+        with paths.atomic_output_file(destination) as stream:
+            try:
+                parent.rename(moved_parent)
+                moved = True
+            except OSError:
+                moved = False
+            stream.write(b"complete export")
+
+        self.assertFalse(
+            moved,
+            "An atomic output must retain a directory handle that prevents the "
+            "destination directory from being moved outside the workspace.",
+        )
+        self.assertEqual(destination.read_bytes(), b"complete export")
+
     def test_atomic_output_replaces_existing_destination(self) -> None:
         self._native_component_opener()
         destination = self.workspace / "export.bin"
