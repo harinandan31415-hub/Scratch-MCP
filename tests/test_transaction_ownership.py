@@ -137,6 +137,81 @@ class TransactionOwnershipTests(unittest.TestCase):
                 LEGACY._discard_runtime_session("owner-b", str(project_b))
 
 
+
+    def test_runtime_activation_occurs_only_after_successful_load(self) -> None:
+        from contextlib import contextmanager
+
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "activation.sb3"
+            project.write_bytes(b"project")
+            context = SimpleNamespace(owner="owner-activation")
+            with patch.object(
+                LEGACY, "_request_owner_scope", side_effect=lambda ctx, transport=None: ctx.owner
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated VM load failure"):
+                    with LEGACY._runtime_session_context(
+                        context,
+                        project_path=str(project),
+                        activate=True,
+                        transport="streamable-http",
+                    ) as session:
+                        self.assertIsNone(
+                            LEGACY._ACTIVE_RUNTIME_PROJECTS.get("owner-activation"),
+                            "A failed load must not become the client's active VM project.",
+                        )
+                        raise RuntimeError("simulated VM load failure")
+
+                self.assertIsNone(LEGACY._ACTIVE_RUNTIME_PROJECTS.get("owner-activation"))
+                with LEGACY._runtime_session_context(
+                    context,
+                    project_path=str(project),
+                    activate=True,
+                    transport="streamable-http",
+                ) as session:
+                    self.assertEqual(session.project_path, str(project.resolve()))
+                    self.assertIsNone(LEGACY._ACTIVE_RUNTIME_PROJECTS.get("owner-activation"))
+
+                self.assertEqual(
+                    LEGACY._get_active_runtime_session("owner-activation"),
+                    session,
+                )
+            LEGACY._discard_runtime_session("owner-activation", str(project))
+
+    def test_pathless_runtime_context_resolves_each_owners_active_project(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project_a = Path(td) / "a.sb3"
+            project_b = Path(td) / "b.sb3"
+            project_a.write_bytes(b"a")
+            project_b.write_bytes(b"b")
+            context_a = SimpleNamespace(owner="owner-a")
+            context_b = SimpleNamespace(owner="owner-b")
+            owner_for_context = lambda ctx, transport=None: ctx.owner
+            with patch.object(LEGACY, "_request_owner_scope", side_effect=owner_for_context):
+                with LEGACY._runtime_session_context(
+                    context_a, project_path=str(project_a), activate=True,
+                    transport="streamable-http",
+                ) as session_a:
+                    session_a.builtin_vm.test_project_marker = "a"
+                with LEGACY._runtime_session_context(
+                    context_b, project_path=str(project_b), activate=True,
+                    transport="streamable-http",
+                ) as session_b:
+                    session_b.builtin_vm.test_project_marker = "b"
+
+                with LEGACY._runtime_session_context(
+                    context_a, transport="streamable-http"
+                ) as active_a:
+                    self.assertIs(active_a, session_a)
+                    self.assertEqual(LEGACY.BUILTIN_VM.test_project_marker, "a")
+                with LEGACY._runtime_session_context(
+                    context_b, transport="streamable-http"
+                ) as active_b:
+                    self.assertIs(active_b, session_b)
+                    self.assertEqual(LEGACY.BUILTIN_VM.test_project_marker, "b")
+            LEGACY._discard_runtime_session("owner-a", str(project_a))
+            LEGACY._discard_runtime_session("owner-b", str(project_b))
+
+
     def test_http_scope_uses_verified_oauth_identity_not_headers(self) -> None:
         token = SimpleNamespace(
             client_id="scratch-editor",
