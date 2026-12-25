@@ -64,6 +64,14 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("guardSource", source)
         self.assertIn("const workerBootstrap", source)
 
+
+    def test_worker_bootstrap_does_not_inject_messages_into_extension_protocol(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertNotIn("self.postMessage({__scratchMcpEgressGuardReady", source)
+        self.assertIn("URL.revokeObjectURL(location.href)", source)
+        self.assertIn("importScripts(' + JSON.stringify(resolvedUrl) + ');", source)
+        self.assertIn("import(' + JSON.stringify(resolvedUrl) + ').finally", source)
+
     def test_worker_bootstrap_blocks_native_network_transports_recursively(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
         for name in (
