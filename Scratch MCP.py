@@ -4443,6 +4443,9 @@ class NodeSidecarClient:
         with _atomic_runtime_child_stream(self.runtime_dir, "package.json", anchor=anchor) as package_stream:
             package_stream.write(package_bytes)
 
+        allow_npm_lifecycle_scripts = (
+            os.environ.get("SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS", "").strip() == "1"
+        )
         result: dict[str, Any] = {
             "runtime_dir": str(self.runtime_dir),
             "sidecar_js": str(sidecar_path),
@@ -4453,6 +4456,10 @@ class NodeSidecarClient:
             "reproducible": bool(lock_path.is_file() and all(v != "latest" for v in deps.values())),
             "node_available": shutil.which("node") is not None,
             "npm_installed": False,
+            "npm_lifecycle_scripts_enabled": bool(install and allow_npm_lifecycle_scripts),
+            "npm_lifecycle_scripts_policy": (
+                "host_opt_in" if allow_npm_lifecycle_scripts else "disabled_by_default"
+            ),
         }
         if install:
             npm = shutil.which("npm")
@@ -4547,8 +4554,14 @@ class NodeSidecarClient:
                 # live runtime root. Its cwd is tied to the private staging
                 # directory; it reads the staged lockfile and writes only into
                 # the staged node_modules child.
+                npm_ci_command = [npm, "ci", "--no-audit", "--no-fund"]
+                if not allow_npm_lifecycle_scripts:
+                    # Lifecycle hooks are package-provided code that runs with
+                    # the server's OS identity. Keep them disabled unless the
+                    # host explicitly opts in when launching the server.
+                    npm_ci_command.append("--ignore-scripts")
                 proc = subprocess.run(
-                    [npm, "ci", "--no-audit", "--no-fund"],
+                    npm_ci_command,
                     **staging_cwd_kwargs, capture_output=True, text=True,
                     timeout=900, close_fds=True, shell=False,
                 )
