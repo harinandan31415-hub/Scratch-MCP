@@ -621,6 +621,72 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertFalse(external_copy_performed)
             self.assertEqual(staged_stage_name, "Stage")
 
+    def test_project_edit_batch_snapshot_uses_authorized_staged_input(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            external_project = outside / "external.sb3"
+            self._write_minimal_project(project_path)
+            self._write_minimal_project(external_project)
+
+            external_data, external_assets = LEGACY.ProjectStore.load(str(external_project))
+            external_data["targets"][0]["name"] = "ExternalStage"
+            LEGACY.ProjectStore.save_atomic(
+                str(external_project), external_data, external_assets,
+                create_backup=False,
+            )
+
+            begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+            transaction_id = begun["transaction_id"]
+            session = LEGACY._edit_get(transaction_id)
+            staged_path = Path(session["staged_path"])
+            original_copy2 = LEGACY.shutil.copy2
+            swapped = False
+
+            def swap_before_snapshot_copy(source, destination, *args, **kwargs):
+                nonlocal swapped
+                if Path(source) == staged_path and not swapped:
+                    staged_path.unlink()
+                    try:
+                        staged_path.symlink_to(external_project)
+                    except (OSError, NotImplementedError) as exc:
+                        self.skipTest(f"File symlink creation is unavailable: {exc}")
+                    swapped = True
+                return original_copy2(source, destination, *args, **kwargs)
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            try:
+                with patch.dict(os.environ, env, clear=False), patch.object(
+                    LEGACY.shutil, "copy2", side_effect=swap_before_snapshot_copy
+                ), patch.object(
+                    LEGACY, "_edit_apply_one",
+                    side_effect=RuntimeError("injected batch failure"),
+                ):
+                    result = LEGACY._impl_project_edit_impl(
+                        "apply",
+                        transaction_id=transaction_id,
+                        actions=[{"op": "injected_failure", "params": {}}],
+                    )
+
+                self.assertEqual(result["status"], "apply_failed")
+                restored_data, _ = LEGACY.ProjectStore.load(str(staged_path))
+                self.assertEqual(restored_data["targets"][0]["name"], "Stage")
+                self.assertFalse(
+                    swapped,
+                    "Transaction snapshots must not copy from a pathname after authorization.",
+                )
+            finally:
+                LEGACY._impl_project_edit_impl(
+                    "rollback", transaction_id=transaction_id
+                )
+
     def test_strict_workspace_rejects_backup_directory_symlink_escape(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
