@@ -138,8 +138,8 @@ Do not create redundant tools merely to increase the tool count. A small number 
 ## Critical architectural rules
 
 - Tools call services; services call domain logic and adapters. Lower layers never import the MCP SDK.
-- One project repository/store owns serialization, locking, atomic persistence, backups, and cache invalidation.
-- No direct project write may bypass central authorization and persistence policy.
+- One project repository/store owns serialization, locking, atomic persistence, backups, and cache invalidation. On supported POSIX platforms, ProjectStore reads archives from authorized open handles and publishes verified temporary archives using descriptor-relative, no-follow rename; backups use an authorized source handle and exclusive destination creation.
+- No direct project write may bypass central authorization and persistence policy. Platform-specific path operations must expose their guarantees explicitly: do not treat the non-POSIX reauthorization/identity fallback as equivalent to POSIX descriptor-relative no-follow operations.
 - All path-bearing operations, including sidecars, backups, notes, temporary files, imports, exports, and checkpoints, use the same policy.
 - Directory enumerators constrain glob patterns to one filename component, do not follow symlinked directories or junctions, and authorize each matched regular file beneath the selected root.
 - Checkpoint enumeration must authorize each regular child beneath the backup directory and skip symlink/reparse-point entries. External processes must run only from an explicitly authorized project directory or a host-managed runtime root.
