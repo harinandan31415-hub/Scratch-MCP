@@ -4037,6 +4037,36 @@ async function handle(method, params = {}) {
           viewport: { width: 520, height: 420 },
           serviceWorkers: 'block'
         });
+        if (typeof context.routeWebSocket !== 'function') {
+          throw new Error(
+            'Playwright 1.48 or newer is required to block WebSocket egress in the screenshot sandbox.'
+          );
+        }
+        await context.routeWebSocket('**/*', async (webSocketRoute) => {
+          await webSocketRoute.close({
+            code: 1008,
+            reason: 'WebSocket egress is disabled in the screenshot sandbox.'
+          });
+        });
+        await context.addInitScript(() => {
+          const blockedNetworkTransport = function () {
+            throw new DOMException('This network transport is disabled in the screenshot sandbox.', 'NotAllowedError');
+          };
+          for (const name of [
+            'RTCPeerConnection',
+            'webkitRTCPeerConnection',
+            'mozRTCPeerConnection',
+            'WebTransport'
+          ]) {
+            if (typeof globalThis[name] === 'function') {
+              Object.defineProperty(globalThis, name, {
+                value: blockedNetworkTransport,
+                configurable: false,
+                writable: false
+              });
+            }
+          }
+        });
         const page = await context.newPage();
         const allowedExtensionUrls = new Set(
           (params.allowedExtensionUrls || []).map((value) => new URL(value).href)

@@ -41,6 +41,16 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         source = LEGACY._NODE_SIDECAR_JS
         self.assertIn("no connection-pinned fetch transport", source)
 
+    def test_screenshot_disables_non_http_network_transports(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertIn("typeof context.routeWebSocket !== 'function'", source)
+        self.assertIn("context.routeWebSocket('**/*'", source)
+        self.assertIn("webSocketRoute.close({", source)
+        self.assertIn("serviceWorkers: 'block'", source)
+        self.assertIn("context.addInitScript", source)
+        self.assertIn("'RTCPeerConnection'", source)
+        self.assertIn("'WebTransport'", source)
+
 
 if __name__ == "__main__":
     unittest.main()
