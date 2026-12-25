@@ -211,11 +211,15 @@ or bubblewrap vulnerabilities. Build hooks that fetch external downloads
 unavailable. Windows AppContainer isolation has not been implemented: the
 existing Windows host opt-in remains same-identity and unsandboxed. Restricted
 tokens can reduce privileges but are not a network boundary; Job Objects add
-process-tree/resource management but do not isolate files or network. CI installs bubblewrap and executes a live smoke test against the production
-namespace/mount command. That probe verifies host-home and host-process
+process-tree/resource management but do not isolate files or network. CI installs bubblewrap, Node.js, and npm. It executes a live smoke test against
+the production namespace/mount command, verifying host-home and host-process
 invisibility, environment clearing, read-only `/usr`, writable staging, and
-host-loopback network isolation. It substitutes a probe command for npm and
-does not yet prove compatibility with real dependency lifecycle hooks.
+host-loopback network isolation. A second test invokes the real `npm rebuild
+--offline` command against a minimal local package and verifies its actual
+`install` hook writes a marker inside the staged package. This proves basic
+npm lifecycle dispatch inside the sandbox, but not compatibility with the
+pinned Scratch VM, TurboWarp Packager, PenguinMod, or Playwright dependency
+sets or their full install-time behavior.
 
 
 ## Extension URL and screenshot network policy
