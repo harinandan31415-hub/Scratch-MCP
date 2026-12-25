@@ -360,7 +360,11 @@ def _windows_open_relative_component(
         ctypes.byref(io_status),
         None,
         file_attributes if create else 0,
-        0x00000001 | 0x00000002 | 0x00000004,  # SHARE_READ | SHARE_WRITE | SHARE_DELETE
+        (
+            0x00000001 | 0x00000002
+            if directory
+            else 0x00000001 | 0x00000002 | 0x00000004
+        ),  # Directory handles deny delete-sharing while retained.
         disposition,
         create_options,
         None,
