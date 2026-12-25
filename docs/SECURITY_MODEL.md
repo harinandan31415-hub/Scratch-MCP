@@ -16,6 +16,7 @@ Scratch MCP processes untrusted project files and may invoke third-party runtime
 - Resolve paths and symlinks, then verify containment against configured roots.
 - Apply the same policy to source paths, output paths, temporary files, backups, checkpoints, notes, and sidecar files. Derived sibling paths (including notes files and backup directories) must be resolved and authorized too; an in-workspace symlink must not make an external target writable or readable. The legacy compatibility layer now routes these paths through ensure_file_path(), with strict-workspace symlink regression tests.
 - Reject device files, pipes, sockets, unexpected directories, and dangerous path forms when a regular file is expected.
+- Folder-based project enumeration must accept filename-only glob patterns, never descend through symlinked directories or Windows junctions, and authorize each matched file beneath the selected root before returning or inspecting it. The shared legacy scanner applies these rules to batch diff and both similarity paths.
 - Use atomic temporary files in the destination directory; validate destination policy before creating directories.
 - Avoid accidental overwrite; require a deliberate overwrite policy.
 - Protect runtime/package directories from project-controlled writes. Resolve and contain-check sidecar.js, package.json, package-lock.json, and node_modules beneath the configured runtime root before setup or process launch; reject child symlink escapes.
@@ -81,7 +82,7 @@ policy into every tool, v5 must define workspace configuration, relative path
 semantics, read/write/output permissions, and a migration/compatibility
 profile. Enforcement must then occur at the application boundary and be
 rechecked immediately before persistence. The resolve/check sequence alone
-does not eliminate filesystem time-of-check/time-of-use races.
+does not eliminate filesystem time-of-check/time-of-use races. In particular, path-based open/replace operations can still race with changes to ancestor directory entries after authorization. A descriptor-relative, no-follow design is still required before claiming complete TOCTOU protection.
 
 
 ## Workspace path policy configuration
