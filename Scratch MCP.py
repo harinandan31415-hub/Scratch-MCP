@@ -72,6 +72,7 @@ import queue
 import random
 import re
 import shutil
+import stat as stat_lib
 import string
 import struct
 import subprocess
@@ -4408,9 +4409,18 @@ def _validate_project_filename_pattern(pattern: str) -> None:
 
 
 def _path_is_link_or_junction(path: pathlib.Path) -> bool:
-    """Return true for filesystem redirections without following them."""
+    """Return true for filesystem redirections without following them.
+
+    Inspect lstat metadata first so Windows name-surrogate reparse points
+    (including junctions) are detected on Python versions before 3.12, which
+    do not expose Path.is_junction().
+    """
     try:
-        if path.is_symlink():
+        metadata = path.lstat()
+        if stat_lib.S_ISLNK(metadata.st_mode):
+            return True
+        reparse_attribute = getattr(stat_lib, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if getattr(metadata, "st_file_attributes", 0) & reparse_attribute:
             return True
         is_junction = getattr(path, "is_junction", None)
         return bool(is_junction and is_junction())
@@ -6858,11 +6868,20 @@ def _impl_checkpoint_manage(
     p = ensure_file_path(path)
     bdir = ensure_file_path(str(p.parent / BACKUP_DIR_NAME))
     bdir.mkdir(parents=True, exist_ok=True)
-    files = sorted(
-        (f for f in bdir.iterdir() if f.is_file() and f.name.startswith(f"{p.stem}.") and f.suffix == p.suffix),
-        key=lambda f: f.stat().st_mtime_ns,
-        reverse=True,
-    )
+    files: list[pathlib.Path] = []
+    for entry in bdir.iterdir():
+        if not entry.name.startswith(f"{p.stem}.") or entry.suffix != p.suffix:
+            continue
+        if _path_is_link_or_junction(entry):
+            continue
+        try:
+            authorized_entry = ensure_file_path(str(entry))
+            authorized_entry.relative_to(bdir)
+            if authorized_entry.is_file():
+                files.append(authorized_entry)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    files.sort(key=lambda entry: entry.stat().st_mtime_ns, reverse=True)
     if action == "list":
         return {"backup_dir": str(bdir), "checkpoints": [{"name": f.name, "size_bytes": f.stat().st_size, "path": str(f)} for f in files]}
     if action == "create":
