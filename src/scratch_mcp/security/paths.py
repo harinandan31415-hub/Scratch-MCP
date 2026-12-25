@@ -399,32 +399,71 @@ def _windows_open_directory_handle(
     create: bool = False,
     writable: bool = False,
 ):
-    """Walk a Windows absolute path one component at a time from a retained root handle."""
+    """Walk a Windows absolute path one component at a time from retained handles.
+
+    Ancestor handles are retained until traversal finishes. Write permissions are
+    requested only from the final output directory or from a parent when a missing
+    directory component must actually be created.
+    """
     if not path.is_absolute() or not path.anchor:
         raise PathPolicyError(f"Expected an absolute Windows directory path: {path}")
-    current = _windows_open_root_directory(path.anchor, writable=writable or create)
+    handles = [_windows_open_root_directory(path.anchor)]
+    names: list[str] = []
     try:
         for component in path.parts[1:]:
+            parent = handles[-1]
             try:
                 child = _windows_open_relative_component(
-                    current, component, directory=True, writable=writable or create
+                    parent, component, directory=True
                 )
             except FileNotFoundError:
                 if not create:
                     raise
+                if names:
+                    writable_parent = _windows_open_relative_component(
+                        handles[-2], names[-1], directory=True, writable=True
+                    )
+                else:
+                    writable_parent = _windows_open_root_directory(
+                        path.anchor, writable=True
+                    )
                 try:
-                    child = _windows_open_relative_component(
-                        current, component, directory=True, create=True, writable=True
-                    )
-                except FileExistsError:
-                    child = _windows_open_relative_component(
-                        current, component, directory=True, writable=writable
-                    )
-            _windows_close_handle(current)
-            current = child
-        return current
+                    try:
+                        child = _windows_open_relative_component(
+                            writable_parent,
+                            component,
+                            directory=True,
+                            create=True,
+                        )
+                    except FileExistsError:
+                        child = _windows_open_relative_component(
+                            parent, component, directory=True
+                        )
+                finally:
+                    _windows_close_handle(writable_parent)
+            handles.append(child)
+            names.append(component)
+
+        if writable:
+            if names:
+                result = _windows_open_relative_component(
+                    handles[-2], names[-1], directory=True, writable=True
+                )
+            else:
+                result = _windows_open_root_directory(path.anchor, writable=True)
+            for handle in handles:
+                _windows_close_handle(handle)
+            handles.clear()
+            return result
+
+        result = handles[-1]
+        for handle in handles[:-1]:
+            _windows_close_handle(handle)
+        handles.clear()
+        return result
     except Exception:
-        _windows_close_handle(current)
+        for handle in handles:
+            _windows_close_handle(handle)
         raise
 
 
