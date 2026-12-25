@@ -304,7 +304,7 @@ def exclusive_output_file(
         try:
             file_fd = os.open(resolved.name, flags, mode, dir_fd=parent_fd)
             created = True
-            stream = os.fdopen(file_fd, "wb")
+            stream = os.fdopen(file_fd, "w+b")
             file_fd = -1
             yield stream
             stream.flush()
@@ -335,7 +335,7 @@ def exclusive_output_file(
         current = current_path.stat()
         if current_path != resolved or not _same_file_identity(opened, current):
             raise PathPolicyError(f"Output path changed during creation: {resolved}")
-        with os.fdopen(file_fd, "wb") as stream:
+        with os.fdopen(file_fd, "w+b") as stream:
             file_fd = -1
             yield stream
             stream.flush()
