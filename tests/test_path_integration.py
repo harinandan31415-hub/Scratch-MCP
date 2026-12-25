@@ -566,5 +566,91 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertTrue(LEGACY._path_is_link_or_junction(entry))
 
 
+
+    def test_project_store_load_rechecks_file_after_authorization_race(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            outside_project = outside / "secret.sb3"
+            self._write_minimal_project(project_path)
+            self._write_minimal_project(outside_project)
+            original_ensure = LEGACY.ensure_file_path
+            swapped = False
+
+            def authorize_then_swap(raw_path):
+                nonlocal swapped
+                resolved = original_ensure(raw_path)
+                if Path(raw_path) == project_path and not swapped:
+                    swapped = True
+                    project_path.unlink()
+                    try:
+                        project_path.symlink_to(outside_project)
+                    except (OSError, NotImplementedError):
+                        self.skipTest("File symlinks are unavailable in this environment")
+                return resolved
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY, "ensure_file_path", side_effect=authorize_then_swap
+            ):
+                with self.assertRaises(PermissionError):
+                    LEGACY.ProjectStore.load(str(project_path))
+
+            self.assertTrue(swapped)
+            self.assertTrue(outside_project.is_file())
+
+    def test_project_store_save_rejects_parent_symlink_swap_after_authorization(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            output_dir = workspace / "output"
+            output_dir.mkdir(parents=True)
+            outside.mkdir()
+            project_path = output_dir / "project.sb3"
+            outside_project = outside / "project.sb3"
+            self._write_minimal_project(project_path)
+            self._write_minimal_project(outside_project)
+            outside_before = outside_project.read_bytes()
+            project_data, assets = LEGACY.ProjectStore.load(str(project_path))
+            original_ensure = LEGACY.ensure_file_path
+            swapped = False
+
+            def authorize_then_swap(raw_path):
+                nonlocal swapped
+                resolved = original_ensure(raw_path)
+                if Path(raw_path) == project_path and not swapped:
+                    swapped = True
+                    output_dir.rename(workspace / "output-authorized")
+                    try:
+                        output_dir.symlink_to(outside, target_is_directory=True)
+                    except (OSError, NotImplementedError):
+                        self.skipTest("Directory symlinks are unavailable in this environment")
+                return resolved
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY, "ensure_file_path", side_effect=authorize_then_swap
+            ):
+                with self.assertRaises(PermissionError):
+                    LEGACY.ProjectStore.save_atomic(
+                        str(project_path), project_data, assets,
+                        create_backup=False,
+                    )
+
+            self.assertTrue(swapped)
+            self.assertEqual(outside_project.read_bytes(), outside_before)
+
+
 if __name__ == "__main__":
     unittest.main()
