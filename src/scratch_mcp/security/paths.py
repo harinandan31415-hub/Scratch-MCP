@@ -273,6 +273,88 @@ def atomic_output_file(
         raise
 
 
+
+@contextlib.contextmanager
+def exclusive_output_file(
+    candidate: str | os.PathLike[str],
+    *,
+    create_parents: bool = True,
+    mode: int = 0o600,
+):
+    """Create a new file exclusively beneath an authorized directory.
+
+    Unlike atomic_output_file(), this publishes the destination name immediately;
+    it is intended for uniquely named backups where O_EXCL collision handling is
+    part of the contract. A failed write removes only the entry created through
+    the same directory descriptor.
+    """
+    resolved = resolve_configured_path(candidate)
+    if descriptor_relative_io_available():
+        parent_fd = _open_directory_fd(resolved.parent, create=create_parents)
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | os.O_NOFOLLOW
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        file_fd = -1
+        stream = None
+        created = False
+        try:
+            file_fd = os.open(resolved.name, flags, mode, dir_fd=parent_fd)
+            created = True
+            stream = os.fdopen(file_fd, "wb")
+            file_fd = -1
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        except Exception:
+            if stream is not None:
+                stream.close()
+            if file_fd >= 0:
+                os.close(file_fd)
+            if created:
+                try:
+                    os.unlink(resolved.name, dir_fd=parent_fd)
+                except FileNotFoundError:
+                    pass
+            raise
+        finally:
+            os.close(parent_fd)
+        return
+
+    if create_parents:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    file_fd = os.open(str(resolved), flags, mode)
+    created = True
+    try:
+        opened = os.fstat(file_fd)
+        current_path = resolve_configured_path(candidate)
+        current = current_path.stat()
+        if current_path != resolved or not _same_file_identity(opened, current):
+            raise PathPolicyError(f"Output path changed during creation: {resolved}")
+        with os.fdopen(file_fd, "wb") as stream:
+            file_fd = -1
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+    except Exception:
+        if file_fd >= 0:
+            os.close(file_fd)
+        if created:
+            try:
+                current_path = resolve_configured_path(candidate)
+                current = current_path.stat()
+                opened_now = os.stat(resolved, follow_symlinks=False)
+                if _same_file_identity(current, opened_now):
+                    resolved.unlink(missing_ok=True)
+            except (OSError, RuntimeError, PathPolicyError):
+                pass
+        raise
+
+
 def _mode() -> str:
     value = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
     if value not in {"legacy", "warn", "strict"}:
