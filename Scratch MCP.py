@@ -8704,7 +8704,15 @@ def _impl_project_edit_impl(
         # A batch is all-or-nothing. Preserve the previous staged state when
         # any operation fails, so the AI never has to reason about partial edits.
         snapshot = pathlib.Path(session["work_dir"]) / f"batch-{gen_id(8)}.snapshot"
-        shutil.copy2(staged_path, snapshot)
+        if _exclusive_output_file is not None:
+            with _authorized_input_stream(staged_path) as previous_state:
+                with _exclusive_output_file(
+                    snapshot, create_parents=False
+                ) as snapshot_stream:
+                    shutil.copyfileobj(previous_state, snapshot_stream, 1024 * 1024)
+        else:
+            # Frozen v4 fallback when the v5 path helpers are unavailable.
+            shutil.copy2(staged_path, snapshot)
         applied_before = list(session["applied"])
         try:
             for i, item in enumerate(actions):
@@ -8713,7 +8721,16 @@ def _impl_project_edit_impl(
                 session["applied"].append({"op": item.get("op"), "params": item.get("params") or {}})
         except Exception as exc:
             results.append({"index": len(results), "op": (actions[len(results)].get("op") if len(results) < len(actions) else None), "ok": False, "error": str(exc)})
-            os.replace(snapshot, staged_path)
+            with _authorized_input_stream(snapshot) as snapshot_stream:
+                if _atomic_output_file_in_directory is not None:
+                    with _atomic_output_file_in_directory(
+                        session["work_dir"], pathlib.Path(staged_path).name
+                    ) as staged_stream:
+                        shutil.copyfileobj(snapshot_stream, staged_stream, 1024 * 1024)
+                else:
+                    with _atomic_output_stream(staged_path) as staged_stream:
+                        shutil.copyfileobj(snapshot_stream, staged_stream, 1024 * 1024)
+            snapshot.unlink(missing_ok=True)
             session["applied"] = applied_before
             _invalidate_project_cache(staged_path)
             return {"transaction_id": transaction_id, "status": "apply_failed", "rolled_back_batch": True, "results": results, "applied_count": len(session["applied"]), "note": "The entire failed batch was reverted; earlier transaction batches remain staged."}
