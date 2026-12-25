@@ -80,6 +80,41 @@ class SidecarSetupTests(unittest.TestCase):
 
 
 
+    def test_setup_rejects_child_symlink_swapped_after_runtime_path_check(self) -> None:
+        for child_name in ("sidecar.js", "package.json"):
+            with self.subTest(child=child_name), tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                runtime = base / "runtime"
+                outside = base / "outside"
+                runtime.mkdir()
+                outside.mkdir()
+                target = outside / child_name
+                target.write_text("outside sentinel", encoding="utf-8")
+                link = runtime / child_name
+                client = LEGACY.NodeSidecarClient(str(runtime))
+                original_resolver = client._runtime_child_path
+                swapped = False
+
+                def resolve_then_swap(name: str) -> Path:
+                    nonlocal swapped
+                    resolved = original_resolver(name)
+                    if name == child_name and not swapped:
+                        try:
+                            link.symlink_to(target)
+                        except (OSError, NotImplementedError) as exc:
+                            self.skipTest(f"File symlink creation is unavailable: {exc}")
+                        swapped = True
+                    return resolved
+
+                with patch.object(
+                    client, "_runtime_child_path", side_effect=resolve_then_swap
+                ):
+                    with self.assertRaises(PermissionError):
+                        client.setup(install=False)
+
+                self.assertTrue(swapped)
+                self.assertEqual(target.read_text(encoding="utf-8"), "outside sentinel")
+
     def test_setup_rejects_runtime_child_symlinks_that_escape_runtime_root(self) -> None:
         for child_name in ("sidecar.js", "package.json", "package-lock.json", "node_modules"):
             with self.subTest(child=child_name), tempfile.TemporaryDirectory() as td:
