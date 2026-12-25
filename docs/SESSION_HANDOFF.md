@@ -10,7 +10,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next. Latest implementation commit: e25e86c8217a4fd09f7d023a23942a47f29f94e33b1c6ca5bb8108ec6ee7c20f (authorized project reads and transaction staging).
+- Current working branch: v5-next. Latest implementation commit: c9b59c5d21cc2259e4dbc2ea42659d8501532ec6d3a0c0f6806a1f04d6ae37ab (runtime sidecar child publication hardening).
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
@@ -48,11 +48,11 @@ The modular Python package is canonical. The historic single-file implementation
 - Project-edit commits hold one canonical-path lock across optimistic fingerprint verification and final atomic persistence; direct ProjectStore saves share that lock.
 - Automatic backups and manual checkpoints use exclusive creation, timestamp-plus-UUID names, and SHA-256 content verification.
 - Derived project-notes files and backup directories are resolved and authorized, closing the in-workspace symlink escapes. Notes reads consume the authorized-input stream and notes writes publish through the atomic-output stream; post-authorization file and parent-directory swaps have regression coverage.
-- Runtime sidecar children (sidecar.js, package.json, package-lock.json, node_modules) are containment-checked beneath the configured runtime root before setup, readiness checks, or process launch.
+- Runtime sidecar children are containment-checked beneath the configured runtime root. Python-generated sidecar.js and package.json are now published with the host-directory-anchored atomic helper; npm-managed package-lock.json and node_modules remain process-managed paths under audit.
 - Custom extension registration and VM/screenshot loading require exact host-owned URL trust in SCRATCH_MCP_TRUSTED_EXTENSION_URLS. Model-provided approved_by_user is ignored; allow_unsandboxed expresses intent only; allowed_extension_urls can narrow but never add trust.
 - Test-first commits reproduced the transaction race, timestamp collision, notes/backup symlink escapes, sidecar child symlink escapes, model-only extension trust bypass, folder-scan traversal/symlink escapes, checkpoint-listing symlink metadata exposure, and an implicit decompiler working directory before their fixes.
 - Checkpoint listings skip symbolic links and Windows reparse-point entries; each returned checkpoint is resolved, authorized, confined to the canonical backup directory, and required to be a regular file.
-- The sb2gs decompiler now runs with cwd set to the canonical authorized source project's parent. Goboscript build already used its authorized project directory; npm/Node sidecar work is rooted in the host-configured runtime directory.
+- The sb2gs decompiler now runs with cwd set to the canonical authorized source project's parent. Goboscript build already used its authorized project directory; npm/Node sidecar work is rooted in the host-configured runtime directory. The runtime-child helper anchors fixed-file publication to a no-follow directory handle, but the caller remains responsible for selecting the host-managed runtime root.
 - On supported POSIX systems, project archive reads, atomic project saves, and backup creation use descriptor-relative, no-follow filesystem operations. `ProjectStore.load()` consumes the opened authorized handle; `save_atomic()` writes and verifies a temporary archive before same-directory descriptor-relative rename; backups use an authorized open source and exclusive destination creation with SHA-256 verification.
 - On Windows, `open_authorized_file()`, `atomic_output_file()`, and `exclusive_output_file()` use native relative opens from retained directory handles. Every directory component is opened with reparse-point processing disabled and checked from its opened handle; retained directory handles deny delete-sharing so those directories cannot be moved or renamed while the operation is active. Atomic outputs are published with `NtSetInformationFile` using a relative parent handle; cleanup is handle-based. Strict workspace mode refuses the weaker fallback if the native API is unavailable.
 - Fingerprinting and metadata-only cached project reads now consume authorized open streams. The cached reader derives size and modification time from fstat on the opened handle and does not resolve or reopen the pathname afterward.
@@ -63,14 +63,14 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Remaining engineering concerns
 
-1. Continue the direct-write/path-reopen audit. Notes, fingerprints, cached project reads, and transaction-begin staging now use shared streams. Remaining high-priority candidates are sidecar.js/package.json and npm-managed setup, plus transaction batch snapshots, rollback, and temporary-directory cleanup. The Windows backend protects only operations routed through shared helpers.
+1. Continue the direct-write/path-reopen audit. Notes, fingerprints, cached project reads, transaction-begin staging, and sidecar.js/package.json publication now use shared security streams. Remaining candidates are runtime-root creation, npm-managed package-lock.json/node_modules writes, and transaction batch snapshots, rollback, and temporary-directory cleanup. The Windows backend protects only operations routed through shared helpers.
 2. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary. Exact starting-URL trust does not prevent redirects or DNS changes during a fetch.
 3. Replace process-global runtime state (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE) with client/project-scoped sessions and explicit transaction ownership.
 4. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by the current built-in self-tests.
 
 ## Next task order
 
-1. Audit runtime-managed sidecar/package/npm writes and transaction batch snapshots, rollback, and temporary-directory cleanup. Notes, fingerprints, cached archive reads, and transaction-begin staging now use shared authorized/atomic/exclusive streams.
+1. Audit npm-managed package-lock.json/node_modules writes and runtime-root creation, then transaction batch snapshots, rollback, and temporary-directory cleanup. Notes, fingerprints, cached archive reads, transaction-begin staging, and Python-generated sidecar/package files now use the relevant shared streams.
 2. Enforce connection-time redirect and DNS-rebinding protections for extension fetches.
 3. Design client/project-scoped runtime sessions and transaction ownership.
 4. Continue modular extraction of project persistence/editing behind compatibility adapters and parity tests.
