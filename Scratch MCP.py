@@ -55,6 +55,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import contextvars
 import copy
 import csv
 import datetime
@@ -4785,24 +4786,308 @@ class NodeSidecarClient:
 
 
 # ---------------------------------------------------------------------------
-# Runtime State Singletons
-# ---------------------------------------------------------------------------
-BUILTIN_VM = BuiltinScratchVM()
-NODE_SIDECAR = NodeSidecarClient()
-ACTIVE_VM_ENGINE = "builtin"
+
+# Runtime sessions are keyed by authenticated owner and canonical project path.
+# Process-level objects remain only as CLI/self-test fallbacks. MCP tool calls
+# bind a per-owner/project session through ContextVar.
+@dataclass
+class RuntimeSession:
+    owner_scope: str
+    project_path: Optional[str]
+    builtin_vm: BuiltinScratchVM
+    node_sidecar: NodeSidecarClient
+    active_vm_engine: str = "builtin"
+    lock: Any = dc_field(default_factory=threading.RLock)
+    last_used: float = dc_field(default_factory=time.monotonic)
+
+    def close(self) -> None:
+        self.node_sidecar.close()
+
+
+_RUNTIME_SESSIONS_LOCK = threading.RLock()
+_RUNTIME_SESSIONS: dict[tuple[str, Optional[str]], RuntimeSession] = {}
+_ACTIVE_RUNTIME_PROJECTS: dict[str, str] = {}
+_RUNTIME_DIRS_BY_OWNER: dict[str, str] = {}
+_RUNTIME_SESSION_TTL_SECONDS = 2 * 60 * 60
+_RUNTIME_SESSION_MAXIMUM = 128
+_CURRENT_RUNTIME_SESSION: contextvars.ContextVar[Optional[RuntimeSession]] = (
+    contextvars.ContextVar("scratch_mcp_runtime_session", default=None)
+)
+
+_DEFAULT_BUILTIN_VM = BuiltinScratchVM()
+_DEFAULT_NODE_SIDECAR = NodeSidecarClient()
+_DEFAULT_ACTIVE_VM_ENGINE = "builtin"
+
+
+def _canonical_runtime_project_path(project_path: Optional[str]) -> Optional[str]:
+    if project_path is None:
+        return None
+    authorized = ensure_file_path(project_path)
+    canonical = pathlib.Path(authorized).resolve(strict=True)
+    if not canonical.is_file():
+        raise ValueError(f"Runtime project path is not a regular file: {canonical}")
+    return os.path.normcase(str(canonical))
+
+
+def _close_runtime_sessions(sessions: list[RuntimeSession]) -> None:
+    for session in sessions:
+        try:
+            session.close()
+        except Exception:
+            LOG.warning(
+                "Could not close a retired runtime session for %s",
+                session.project_path,
+                exc_info=True,
+            )
+
+
+def _prune_runtime_sessions() -> None:
+    now = time.monotonic()
+    retired: list[RuntimeSession] = []
+    with _RUNTIME_SESSIONS_LOCK:
+        expired = [
+            key for key, session in _RUNTIME_SESSIONS.items()
+            if now - session.last_used > _RUNTIME_SESSION_TTL_SECONDS
+        ]
+        for key in expired:
+            session = _RUNTIME_SESSIONS.pop(key, None)
+            if session is not None:
+                retired.append(session)
+            owner, project = key
+            if _ACTIVE_RUNTIME_PROJECTS.get(owner) == project:
+                _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+
+        while len(_RUNTIME_SESSIONS) > _RUNTIME_SESSION_MAXIMUM:
+            key, session = min(
+                _RUNTIME_SESSIONS.items(),
+                key=lambda item: item[1].last_used,
+            )
+            _RUNTIME_SESSIONS.pop(key, None)
+            retired.append(session)
+            owner, project = key
+            if _ACTIVE_RUNTIME_PROJECTS.get(owner) == project:
+                _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+    _close_runtime_sessions(retired)
+
+
+def _get_runtime_session(
+    owner_scope: str,
+    project_path: Optional[str],
+) -> RuntimeSession:
+    owner = _normalize_transaction_owner_scope(owner_scope)
+    canonical_path = _canonical_runtime_project_path(project_path)
+    key = (owner, canonical_path)
+    _prune_runtime_sessions()
+    with _RUNTIME_SESSIONS_LOCK:
+        session = _RUNTIME_SESSIONS.get(key)
+        if session is not None:
+            session.last_used = time.monotonic()
+            return session
+        runtime_dir = _RUNTIME_DIRS_BY_OWNER.get(owner)
+        session = RuntimeSession(
+            owner_scope=owner,
+            project_path=canonical_path,
+            builtin_vm=BuiltinScratchVM(),
+            node_sidecar=NodeSidecarClient(runtime_dir),
+        )
+        _RUNTIME_SESSIONS[key] = session
+        return session
+
+
+def _activate_runtime_session(session: RuntimeSession) -> None:
+    if session.project_path is None:
+        raise RuntimeError("A runtime setup session cannot become the active project session.")
+    with _RUNTIME_SESSIONS_LOCK:
+        key = (session.owner_scope, session.project_path)
+        if _RUNTIME_SESSIONS.get(key) is not session:
+            raise RuntimeError("Runtime session is no longer registered.")
+        _ACTIVE_RUNTIME_PROJECTS[session.owner_scope] = session.project_path
+        session.last_used = time.monotonic()
+
+
+def _get_active_runtime_session(owner_scope: str) -> RuntimeSession:
+    owner = _normalize_transaction_owner_scope(owner_scope)
+    _prune_runtime_sessions()
+    with _RUNTIME_SESSIONS_LOCK:
+        project_path = _ACTIVE_RUNTIME_PROJECTS.get(owner)
+        session = _RUNTIME_SESSIONS.get((owner, project_path)) if project_path else None
+        if session is None:
+            raise RuntimeError(
+                "No VM project is active for this client. Call vm_load before using VM controls."
+            )
+        session.last_used = time.monotonic()
+        return session
+
+
+def _get_optional_active_runtime_session(owner_scope: str) -> Optional[RuntimeSession]:
+    try:
+        return _get_active_runtime_session(owner_scope)
+    except RuntimeError:
+        return None
+
+
+def _discard_runtime_session(
+    owner_scope: str,
+    project_path: Optional[str],
+) -> None:
+    owner = _normalize_transaction_owner_scope(owner_scope)
+    canonical_path = _canonical_runtime_project_path(project_path)
+    key = (owner, canonical_path)
+    with _RUNTIME_SESSIONS_LOCK:
+        session = _RUNTIME_SESSIONS.pop(key, None)
+        if _ACTIVE_RUNTIME_PROJECTS.get(owner) == canonical_path:
+            _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+        if canonical_path is None and not any(
+            existing_owner == owner
+            for existing_owner, _ in _RUNTIME_SESSIONS
+        ):
+            _RUNTIME_DIRS_BY_OWNER.pop(owner, None)
+    if session is not None:
+        _close_runtime_sessions([session])
+
+
+def _close_all_runtime_sessions() -> None:
+    with _RUNTIME_SESSIONS_LOCK:
+        sessions = list(_RUNTIME_SESSIONS.values())
+        _RUNTIME_SESSIONS.clear()
+        _ACTIVE_RUNTIME_PROJECTS.clear()
+        _RUNTIME_DIRS_BY_OWNER.clear()
+    _close_runtime_sessions(sessions)
+
+
+@contextlib.contextmanager
+def _bind_runtime_session(session: RuntimeSession):
+    token = _CURRENT_RUNTIME_SESSION.set(session)
+    with session.lock:
+        session.last_used = time.monotonic()
+        try:
+            yield session
+        finally:
+            _CURRENT_RUNTIME_SESSION.reset(token)
+
+
+@contextlib.contextmanager
+def _runtime_session_context(
+    context: Any,
+    *,
+    project_path: Optional[str] = None,
+    activate: bool = False,
+    transport: Optional[str] = None,
+):
+    owner = _request_owner_scope(context, transport=transport)
+    session = _get_runtime_session(owner, project_path)
+    if activate:
+        _activate_runtime_session(session)
+    with _bind_runtime_session(session):
+        yield session
+
+
+@contextlib.contextmanager
+def _project_edit_runtime_context(
+    context: Any,
+    *,
+    path: Optional[str],
+    transaction_id: Optional[str],
+    transport: Optional[str] = None,
+):
+    owner = _request_owner_scope(context, transport=transport)
+    project_path = path
+    if project_path is None:
+        if not transaction_id:
+            raise ValueError("A project path or transaction ID is required.")
+        transaction = _edit_get(transaction_id, owner_scope=owner)
+        project_path = transaction["original_path"]
+    with _runtime_session_context(
+        context, project_path=project_path, transport=transport
+    ):
+        yield
+
+
+def _current_runtime_session() -> Optional[RuntimeSession]:
+    return _CURRENT_RUNTIME_SESSION.get()
+
+
+def _current_active_vm_engine() -> str:
+    session = _current_runtime_session()
+    return session.active_vm_engine if session is not None else _DEFAULT_ACTIVE_VM_ENGINE
+
+
+def _set_active_vm_engine(engine: str) -> None:
+    global _DEFAULT_ACTIVE_VM_ENGINE
+    session = _current_runtime_session()
+    if session is not None:
+        session.active_vm_engine = str(engine)
+    else:
+        _DEFAULT_ACTIVE_VM_ENGINE = str(engine)
+
+
+class _RuntimeComponentProxy:
+    __slots__ = ("_component_name", "_fallback")
+
+    def __init__(self, component_name: str, fallback: Any) -> None:
+        object.__setattr__(self, "_component_name", component_name)
+        object.__setattr__(self, "_fallback", fallback)
+
+    def _target(self) -> Any:
+        session = _current_runtime_session()
+        if session is not None:
+            return getattr(session, self._component_name)
+        return self._fallback
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_component_name", "_fallback"):
+            object.__setattr__(self, name, value)
+            return
+        setattr(self._target(), name, value)
+
+    def __repr__(self) -> str:
+        return repr(self._target())
+
+
+class _ActiveVMEngineProxy:
+    def __str__(self) -> str:
+        return _current_active_vm_engine()
+
+    def __repr__(self) -> str:
+        return repr(_current_active_vm_engine())
+
+    def __eq__(self, other: Any) -> bool:
+        return _current_active_vm_engine() == other
+
+    def __ne__(self, other: Any) -> bool:
+        return _current_active_vm_engine() != other
+
+    def __format__(self, spec: str) -> str:
+        return format(_current_active_vm_engine(), spec)
+
+
+# Compatibility names route through the request-local runtime binding.
+BUILTIN_VM = _RuntimeComponentProxy("builtin_vm", _DEFAULT_BUILTIN_VM)
+NODE_SIDECAR = _RuntimeComponentProxy("node_sidecar", _DEFAULT_NODE_SIDECAR)
+ACTIVE_VM_ENGINE = _ActiveVMEngineProxy()
+
 
 
 # ---------------------------------------------------------------------------
 # Core Tool Implementation Functions (shared by MCP tools & --self-test)
 # ---------------------------------------------------------------------------
-def _impl_server_status() -> dict[str, Any]:
+def _impl_server_status(runtime_session: Optional[RuntimeSession] = None) -> dict[str, Any]:
     return {
         "server": SERVER_NAME,
         "version": SERVER_VERSION,
         "mode": "standalone-single-file",
-        "active_vm_engine": ACTIVE_VM_ENGINE,
+        "active_vm_engine": (
+            runtime_session.active_vm_engine
+            if runtime_session is not None else _current_active_vm_engine()
+        ),
         "node_available": shutil.which("node") is not None,
-        "node_sidecar_ready": NODE_SIDECAR.is_ready(),
+        "node_sidecar_ready": (
+            runtime_session.node_sidecar.is_ready()
+            if runtime_session is not None else _DEFAULT_NODE_SIDECAR.is_ready()
+        ),
         "goboscript_available": shutil.which("goboscript") is not None,
         "sb2gs_available": shutil.which("sb2gs") is not None,
         "security_modules_available": _V5_SECURITY_AVAILABLE,
@@ -7761,9 +8046,8 @@ def _impl_sound_generate_tone(
 
 def _impl_vm_run_test(path: str, steps: list[dict[str, Any]], engine: str = "builtin") -> dict[str, Any]:
     """Execute a declarative action + assertion test suite against an .sb3/.pmp project."""
-    global ACTIVE_VM_ENGINE
     use_engine = "turbowarp" if (engine == "auto" and NODE_SIDECAR.is_ready()) else ("builtin" if engine == "auto" else engine)
-    ACTIVE_VM_ENGINE = use_engine
+    _set_active_vm_engine(use_engine)
     if use_engine == "builtin":
         BUILTIN_VM.load(path)
     else:
@@ -9840,9 +10124,10 @@ def build_server(transport: str = "stdio") -> Any:
     LOG.info("Initialized %s v%s using %s", SERVER_NAME, SERVER_VERSION, sdk_mode)
 
     @mcp.tool()
-    def server_status() -> dict[str, Any]:
+    def server_status(*, ctx: MCPContext) -> dict[str, Any]:
         """Return server version, standalone mode, VM engine state, and installed CLIs."""
-        return _impl_server_status()
+        owner = _request_owner_scope(ctx, transport=transport)
+        return _impl_server_status(_get_optional_active_runtime_session(owner))
 
     @mcp.tool()
     def project_create(
@@ -10223,17 +10508,30 @@ def build_server(transport: str = "stdio") -> Any:
         include_penguinmod: bool = False,
         include_packager: bool = True,
         include_scaffolding: bool = False,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Generate the Node.js TurboWarp/PenguinMod VM sidecar & package.json, and optionally run `npm install`."""
-        if runtime_dir:
-            NODE_SIDECAR.runtime_dir = ensure_file_path(runtime_dir)
-            NODE_SIDECAR._runtime_dir_is_host_default = False
-        return NODE_SIDECAR.setup(
-            install=install,
-            include_penguinmod=include_penguinmod,
-            include_packager=include_packager,
-            include_scaffolding=include_scaffolding,
-        )
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if runtime_dir:
+                configured_runtime = ensure_file_path(runtime_dir)
+                with _RUNTIME_SESSIONS_LOCK:
+                    active_project_sessions = [
+                        session for (owner, project), session in _RUNTIME_SESSIONS.items()
+                        if owner == _runtime_session.owner_scope and project is not None
+                    ]
+                    if active_project_sessions:
+                        raise RuntimeError(
+                            "Cannot change runtime_dir while project VM sessions are active for this client."
+                        )
+                    _RUNTIME_DIRS_BY_OWNER[_runtime_session.owner_scope] = str(configured_runtime)
+                NODE_SIDECAR.runtime_dir = configured_runtime
+                NODE_SIDECAR._runtime_dir_is_host_default = False
+            return NODE_SIDECAR.setup(
+                install=install,
+                include_penguinmod=include_penguinmod,
+                include_packager=include_packager,
+                include_scaffolding=include_scaffolding,
+            )
 
     @mcp.tool()
     def vm_load(
@@ -10241,55 +10539,58 @@ def build_server(transport: str = "stdio") -> Any:
         engine: str = "auto",
         allow_remote_extensions: bool = False,
         allowed_extension_urls: Optional[list[str]] = None,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Load an .sb3/.pmp into the VM. engine: 'auto' (Node if ready, else built-in), 'builtin', 'turbowarp', or 'penguinmod'."""
-        global ACTIVE_VM_ENGINE
-        use_engine = engine
-        if engine == "auto":
-            use_engine = "turbowarp" if NODE_SIDECAR.is_ready() else "builtin"
-        if use_engine == "builtin":
-            ACTIVE_VM_ENGINE = "builtin"
-            return BUILTIN_VM.load(path)
-        ACTIVE_VM_ENGINE = use_engine
-        project_path = ensure_file_path(path)
-        project_data, _, _ = _load_project_json_cached(str(project_path))
-        trusted_urls = _trusted_extension_urls_for_project(
-            project_data,
-            requested_urls=allowed_extension_urls,
-            enable_remote=allow_remote_extensions,
-        )
-        return NODE_SIDECAR.call("load", {
-            "path": str(project_path),
-            "engine": use_engine,
-            "allowRemoteExtensions": False,
-            "allowedExtensionUrls": trusted_urls,
-        })
+        with _runtime_session_context(ctx, transport=transport, project_path=path, activate=True) as _runtime_session:
+            global ACTIVE_VM_ENGINE
+            use_engine = engine
+            if engine == "auto":
+                use_engine = "turbowarp" if NODE_SIDECAR.is_ready() else "builtin"
+            if use_engine == "builtin":
+                _set_active_vm_engine("builtin")
+                return BUILTIN_VM.load(path)
+            _set_active_vm_engine(use_engine)
+            project_path = ensure_file_path(path)
+            project_data, _, _ = _load_project_json_cached(str(project_path))
+            trusted_urls = _trusted_extension_urls_for_project(
+                project_data,
+                requested_urls=allowed_extension_urls,
+                enable_remote=allow_remote_extensions,
+            )
+            return NODE_SIDECAR.call("load", {
+                "path": str(project_path),
+                "engine": use_engine,
+                "allowRemoteExtensions": False,
+                "allowedExtensionUrls": trusted_urls,
+            })
 
     @mcp.tool()
-    def vm_control(action: str, frames: int = 1) -> dict[str, Any]:
+    def vm_control(action: str, frames: int = 1, *, ctx: MCPContext) -> dict[str, Any]:
         """Control VM execution. action: 'green_flag', 'stop_all', 'reset', or 'step'."""
-        if ACTIVE_VM_ENGINE == "builtin":
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                if action == "green_flag":
+                    started = BUILTIN_VM.green_flag()
+                    return {"started_threads": started, **BUILTIN_VM.inspect("summary")}
+                if action == "stop_all":
+                    BUILTIN_VM.stop_all()
+                    return BUILTIN_VM.inspect("summary")
+                if action == "reset":
+                    BUILTIN_VM.reset()
+                    return BUILTIN_VM.inspect("summary")
+                if action == "step":
+                    return BUILTIN_VM.step(frames=frames)
+                raise ValueError(f"Unknown vm_control action: {action}")
             if action == "green_flag":
-                started = BUILTIN_VM.green_flag()
-                return {"started_threads": started, **BUILTIN_VM.inspect("summary")}
+                return NODE_SIDECAR.call("greenFlag")
             if action == "stop_all":
-                BUILTIN_VM.stop_all()
-                return BUILTIN_VM.inspect("summary")
-            if action == "reset":
-                BUILTIN_VM.reset()
-                return BUILTIN_VM.inspect("summary")
+                return NODE_SIDECAR.call("stopAll")
             if action == "step":
-                return BUILTIN_VM.step(frames=frames)
+                return NODE_SIDECAR.call("step", {"frames": frames})
+            if action == "reset":
+                return NODE_SIDECAR.call("stopAll")
             raise ValueError(f"Unknown vm_control action: {action}")
-        if action == "green_flag":
-            return NODE_SIDECAR.call("greenFlag")
-        if action == "stop_all":
-            return NODE_SIDECAR.call("stopAll")
-        if action == "step":
-            return NODE_SIDECAR.call("step", {"frames": frames})
-        if action == "reset":
-            return NODE_SIDECAR.call("stopAll")
-        raise ValueError(f"Unknown vm_control action: {action}")
 
     @mcp.tool()
     def vm_input(
@@ -10300,41 +10601,43 @@ def build_server(transport: str = "stdio") -> Any:
         target_name: Optional[str] = None,
         message: Optional[str] = None,
         text: Optional[str] = None,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Inject user input: key_down, key_up, mouse_move, mouse_down, mouse_up, click_target, broadcast, or answer."""
-        if ACTIVE_VM_ENGINE == "builtin":
-            if action == "key_down" and key:
-                BUILTIN_VM.key_down(key)
-            elif action == "key_up" and key:
-                BUILTIN_VM.keys_down.discard(key.lower())
-            elif action == "mouse_move":
-                BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y = x, y
-            elif action == "mouse_down":
-                BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, True
-            elif action == "mouse_up":
-                BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, False
-            elif action == "click_target" and target_name:
-                BUILTIN_VM.click_target(target_name)
-            elif action == "broadcast" and message is not None:
-                BUILTIN_VM.broadcast(message)
-            elif action == "answer" and text is not None:
-                BUILTIN_VM.answer_ask(text)
-            else:
-                raise ValueError(f"Invalid input action/params: {action}")
-            return BUILTIN_VM.inspect("summary")
-        node_map = {
-            "key_down": ("keyDown", {"key": key}),
-            "key_up": ("keyUp", {"key": key}),
-            "mouse_move": ("mouseMove", {"x": x, "y": y}),
-            "mouse_down": ("mouseDown", {"x": x, "y": y}),
-            "mouse_up": ("mouseUp", {"x": x, "y": y}),
-            "broadcast": ("broadcast", {"message": message}),
-            "answer": ("answer", {"text": text}),
-        }
-        if action not in node_map:
-            raise ValueError(f"Unknown vm_input action: {action}")
-        na, extra = node_map[action]
-        return NODE_SIDECAR.call("input", {"action": na, **extra})
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                if action == "key_down" and key:
+                    BUILTIN_VM.key_down(key)
+                elif action == "key_up" and key:
+                    BUILTIN_VM.keys_down.discard(key.lower())
+                elif action == "mouse_move":
+                    BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y = x, y
+                elif action == "mouse_down":
+                    BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, True
+                elif action == "mouse_up":
+                    BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, False
+                elif action == "click_target" and target_name:
+                    BUILTIN_VM.click_target(target_name)
+                elif action == "broadcast" and message is not None:
+                    BUILTIN_VM.broadcast(message)
+                elif action == "answer" and text is not None:
+                    BUILTIN_VM.answer_ask(text)
+                else:
+                    raise ValueError(f"Invalid input action/params: {action}")
+                return BUILTIN_VM.inspect("summary")
+            node_map = {
+                "key_down": ("keyDown", {"key": key}),
+                "key_up": ("keyUp", {"key": key}),
+                "mouse_move": ("mouseMove", {"x": x, "y": y}),
+                "mouse_down": ("mouseDown", {"x": x, "y": y}),
+                "mouse_up": ("mouseUp", {"x": x, "y": y}),
+                "broadcast": ("broadcast", {"message": message}),
+                "answer": ("answer", {"text": text}),
+            }
+            if action not in node_map:
+                raise ValueError(f"Unknown vm_input action: {action}")
+            na, extra = node_map[action]
+            return NODE_SIDECAR.call("input", {"action": na, **extra})
 
     @mcp.tool()
     def vm_run_until(
@@ -10343,37 +10646,40 @@ def build_server(transport: str = "stdio") -> Any:
         var_name: Optional[str] = None,
         expected_value: Any = None,
         max_frames: int = 300,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Step frames until a condition triggers: 'threads_idle', 'var_equals', or 'broadcast_seen'."""
-        if ACTIVE_VM_ENGINE == "builtin":
-            if condition_type == "threads_idle":
-                return BUILTIN_VM.run_until(lambda s: s["activeThreads"] == 0, max_frames=max_frames)
-            if condition_type == "var_equals":
-                return BUILTIN_VM.run_until(
-                    lambda s: str((s["variables"].get(target_name) or {}).get(var_name or "")) == str(expected_value),
-                    max_frames=max_frames,
-                )
-            if condition_type == "broadcast_seen":
-                return BUILTIN_VM.run_until(lambda s: str(expected_value) in s["recentBroadcasts"], max_frames=max_frames)
-            raise ValueError(f"Unknown condition_type: {condition_type}")
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                if condition_type == "threads_idle":
+                    return BUILTIN_VM.run_until(lambda s: s["activeThreads"] == 0, max_frames=max_frames)
+                if condition_type == "var_equals":
+                    return BUILTIN_VM.run_until(
+                        lambda s: str((s["variables"].get(target_name) or {}).get(var_name or "")) == str(expected_value),
+                        max_frames=max_frames,
+                    )
+                if condition_type == "broadcast_seen":
+                    return BUILTIN_VM.run_until(lambda s: str(expected_value) in s["recentBroadcasts"], max_frames=max_frames)
+                raise ValueError(f"Unknown condition_type: {condition_type}")
 
-        # Node sidecar loop
-        for i in range(1, max_frames + 1):
-            snap = NODE_SIDECAR.call("step", {"frames": 1, "what": "all"})
-            if condition_type == "threads_idle" and snap.get("activeThreads") == 0:
-                return {"hit": True, "frames": i, "state": snap}
-            if condition_type == "var_equals":
-                t = next((x for x in snap.get("targets", []) if x.get("isOriginal") and x.get("name") == target_name), None)
-                if t and str((t.get("variables") or {}).get(var_name or "")) == str(expected_value):
+            # Node sidecar loop
+            for i in range(1, max_frames + 1):
+                snap = NODE_SIDECAR.call("step", {"frames": 1, "what": "all"})
+                if condition_type == "threads_idle" and snap.get("activeThreads") == 0:
                     return {"hit": True, "frames": i, "state": snap}
-        return {"hit": False, "frames": max_frames, "state": NODE_SIDECAR.call("inspect", {"what": "all"})}
+                if condition_type == "var_equals":
+                    t = next((x for x in snap.get("targets", []) if x.get("isOriginal") and x.get("name") == target_name), None)
+                    if t and str((t.get("variables") or {}).get(var_name or "")) == str(expected_value):
+                        return {"hit": True, "frames": i, "state": snap}
+            return {"hit": False, "frames": max_frames, "state": NODE_SIDECAR.call("inspect", {"what": "all"})}
 
     @mcp.tool()
-    def vm_profile(top_n: int = 30, reset: bool = False) -> dict[str, Any]:
+    def vm_profile(top_n: int = 30, reset: bool = False, *, ctx: MCPContext) -> dict[str, Any]:
         """Report bounded opcode/block execution counts and static block coverage for the built-in VM; optional reset clears counters after the report."""
-        if ACTIVE_VM_ENGINE != "builtin":
-            raise RuntimeError("vm_profile instrumentation currently applies to the built-in VM. Use the real VM's own profiling tools for engine-specific timing.")
-        return _impl_vm_profile(top_n, reset)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE != "builtin":
+                raise RuntimeError("vm_profile instrumentation currently applies to the built-in VM. Use the real VM's own profiling tools for engine-specific timing.")
+            return _impl_vm_profile(top_n, reset)
 
     @mcp.tool()
     def vm_watch(
@@ -10384,92 +10690,99 @@ def build_server(transport: str = "stdio") -> Any:
         expected_value: Any = None,
         max_frames: int = 300,
         engine: str = "active",
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Watch one variable, list, or sprite property until it changes or matches a condition; returns only before/after values and a compact VM summary."""
-        return _impl_vm_watch(kind, target_name, name, condition, expected_value, max_frames, engine)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            return _impl_vm_watch(kind, target_name, name, condition, expected_value, max_frames, engine)
 
     @mcp.tool()
-    def vm_debug(action: str, block_ids: Optional[list[str]] = None, max_frames: int = 300) -> dict[str, Any]:
+    def vm_debug(action: str, block_ids: Optional[list[str]] = None, max_frames: int = 300, *, ctx: MCPContext) -> dict[str, Any]:
         """Built-in VM debugger: set_breakpoints, clear_breakpoints, continue, frame_step, or inspect. Breakpoints pause before a block executes."""
-        if ACTIVE_VM_ENGINE != "builtin":
-            raise RuntimeError("vm_debug breakpoints are currently supported by the built-in VM only. Use vm_inspect/vm_control with the real Node VM.")
-        if BUILTIN_VM.project_data is None:
-            raise RuntimeError("Load a project with vm_load before debugging.")
-        if action == "set_breakpoints":
-            wanted = {str(x) for x in (block_ids or [])}
-            known = {str(bid) for target in BUILTIN_VM.targets for bid in (target.template.get("blocks") or {})}
-            missing = sorted(wanted - known)
-            if missing:
-                raise ValueError(f"Unknown block id(s): {missing[:20]}")
-            BUILTIN_VM.breakpoints = wanted
-            return {"action": action, "breakpoints": sorted(wanted), **BUILTIN_VM.inspect("threads")}
-        if action == "clear_breakpoints":
-            BUILTIN_VM.breakpoints.clear()
-            BUILTIN_VM._breakpoint_skip_once.clear()
-            return {"action": action, **BUILTIN_VM.inspect("threads")}
-        if action == "frame_step":
-            return {"action": action, **BUILTIN_VM.step(1), "debug": BUILTIN_VM.inspect("threads")}
-        if action == "continue":
-            resumed = []
-            for thread in BUILTIN_VM.threads:
-                if thread.status == "paused":
-                    current = thread.frames[-1][0] if thread.frames else None
-                    if current:
-                        BUILTIN_VM._breakpoint_skip_once.add((thread.id, str(current)))
-                    thread.status = "running"
-                    resumed.append(thread.id)
-            limit = max(1, min(int(max_frames), 10000))
-            for frame in range(1, limit + 1):
-                BUILTIN_VM.step(1)
-                paused = [t for t in BUILTIN_VM.threads if t.status == "paused"]
-                if paused or not BUILTIN_VM.threads:
-                    return {"action": action, "resumed_threads": resumed, "frames_advanced": frame, "stop_reason": "breakpoint" if paused else "idle", **BUILTIN_VM.inspect("threads")}
-            return {"action": action, "resumed_threads": resumed, "frames_advanced": limit, "stop_reason": "frame_limit", **BUILTIN_VM.inspect("threads")}
-        if action == "inspect":
-            return {"action": action, **BUILTIN_VM.inspect("threads")}
-        raise ValueError("action must be set_breakpoints, clear_breakpoints, continue, frame_step, or inspect.")
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE != "builtin":
+                raise RuntimeError("vm_debug breakpoints are currently supported by the built-in VM only. Use vm_inspect/vm_control with the real Node VM.")
+            if BUILTIN_VM.project_data is None:
+                raise RuntimeError("Load a project with vm_load before debugging.")
+            if action == "set_breakpoints":
+                wanted = {str(x) for x in (block_ids or [])}
+                known = {str(bid) for target in BUILTIN_VM.targets for bid in (target.template.get("blocks") or {})}
+                missing = sorted(wanted - known)
+                if missing:
+                    raise ValueError(f"Unknown block id(s): {missing[:20]}")
+                BUILTIN_VM.breakpoints = wanted
+                return {"action": action, "breakpoints": sorted(wanted), **BUILTIN_VM.inspect("threads")}
+            if action == "clear_breakpoints":
+                BUILTIN_VM.breakpoints.clear()
+                BUILTIN_VM._breakpoint_skip_once.clear()
+                return {"action": action, **BUILTIN_VM.inspect("threads")}
+            if action == "frame_step":
+                return {"action": action, **BUILTIN_VM.step(1), "debug": BUILTIN_VM.inspect("threads")}
+            if action == "continue":
+                resumed = []
+                for thread in BUILTIN_VM.threads:
+                    if thread.status == "paused":
+                        current = thread.frames[-1][0] if thread.frames else None
+                        if current:
+                            BUILTIN_VM._breakpoint_skip_once.add((thread.id, str(current)))
+                        thread.status = "running"
+                        resumed.append(thread.id)
+                limit = max(1, min(int(max_frames), 10000))
+                for frame in range(1, limit + 1):
+                    BUILTIN_VM.step(1)
+                    paused = [t for t in BUILTIN_VM.threads if t.status == "paused"]
+                    if paused or not BUILTIN_VM.threads:
+                        return {"action": action, "resumed_threads": resumed, "frames_advanced": frame, "stop_reason": "breakpoint" if paused else "idle", **BUILTIN_VM.inspect("threads")}
+                return {"action": action, "resumed_threads": resumed, "frames_advanced": limit, "stop_reason": "frame_limit", **BUILTIN_VM.inspect("threads")}
+            if action == "inspect":
+                return {"action": action, **BUILTIN_VM.inspect("threads")}
+            raise ValueError("action must be set_breakpoints, clear_breakpoints, continue, frame_step, or inspect.")
 
     @mcp.tool()
-    def vm_inspect(what: str = "all") -> dict[str, Any]:
+    def vm_inspect(what: str = "all", *, ctx: MCPContext) -> dict[str, Any]:
         """Inspect live VM state: 'summary', 'targets', 'variables', 'lists', 'threads', or 'all'."""
-        if ACTIVE_VM_ENGINE == "builtin":
-            return BUILTIN_VM.inspect(what)
-        return NODE_SIDECAR.call("inspect", {"what": what})
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                return BUILTIN_VM.inspect(what)
+            return NODE_SIDECAR.call("inspect", {"what": what})
 
     @mcp.tool()
-    def vm_run_test(path: str, steps: list[dict[str, Any]], engine: str = "builtin") -> dict[str, Any]:
+    def vm_run_test(path: str, steps: list[dict[str, Any]], engine: str = "builtin", *, ctx: MCPContext) -> dict[str, Any]:
         """Run a declarative sequence of actions & assertions in one call (var, list_length, list_contains, prop, clone_count, threads_idle, broadcast_seen, log_contains)."""
-        return _impl_vm_run_test(path, steps, engine=engine)
+        with _runtime_session_context(ctx, transport=transport, project_path=path) as _runtime_session:
+            return _impl_vm_run_test(path, steps, engine=engine)
 
     @mcp.tool()
-    def vm_screenshot(path: str, output_png: str, frames: int = 5, allow_remote_extensions: bool = False) -> dict[str, Any]:
+    def vm_screenshot(path: str, output_png: str, frames: int = 5, allow_remote_extensions: bool = False, *, ctx: MCPContext) -> dict[str, Any]:
         """Render the project stage via @turbowarp/scaffolding in headless Playwright Chromium and save a PNG screenshot."""
-        project_path = ensure_file_path(path)
-        project_data, _, _ = _load_project_json_cached(str(project_path))
-        allowed_urls = _trusted_extension_urls_for_project(
-            project_data, enable_remote=allow_remote_extensions
-        )
-        if allowed_urls and _resolve_extension_host_addresses is None:
-            raise RuntimeError(
-                "Connection-time extension DNS protection is unavailable; "
-                "refusing to load trusted remote extensions in the screenshot browser."
+        with _runtime_session_context(ctx, transport=transport, project_path=path) as _runtime_session:
+            project_path = ensure_file_path(path)
+            project_data, _, _ = _load_project_json_cached(str(project_path))
+            allowed_urls = _trusted_extension_urls_for_project(
+                project_data, enable_remote=allow_remote_extensions
             )
-        allowed_hosts = _resolve_extension_host_addresses(allowed_urls) if allowed_urls else {}
-        return NODE_SIDECAR.call("screenshot", {
-            "path": str(project_path),
-            "outputPath": str(ensure_file_path(output_png)),
-            "frames": frames,
-            "allowRemoteExtensions": False,
-            "allowedExtensionUrls": allowed_urls,
-            "allowedExtensionHosts": allowed_hosts,
-        })
+            if allowed_urls and _resolve_extension_host_addresses is None:
+                raise RuntimeError(
+                    "Connection-time extension DNS protection is unavailable; "
+                    "refusing to load trusted remote extensions in the screenshot browser."
+                )
+            allowed_hosts = _resolve_extension_host_addresses(allowed_urls) if allowed_urls else {}
+            return NODE_SIDECAR.call("screenshot", {
+                "path": str(project_path),
+                "outputPath": str(ensure_file_path(output_png)),
+                "frames": frames,
+                "allowRemoteExtensions": False,
+                "allowedExtensionUrls": allowed_urls,
+                "allowedExtensionHosts": allowed_hosts,
+            })
 
     @mcp.tool()
-    def vm_capture_svg(output_svg: Optional[str] = None) -> dict[str, Any]:
+    def vm_capture_svg(output_svg: Optional[str] = None, *, ctx: MCPContext) -> dict[str, Any]:
         """Capture the current live built-in VM stage frame (including pen strokes, bubbles, and monitors) as SVG."""
-        if ACTIVE_VM_ENGINE != "builtin":
-            raise RuntimeError("vm_capture_svg requires engine='builtin'. For the Node sidecar, use vm_screenshot.")
-        return _impl_stage_render_svg(use_live_vm=True, output_svg=output_svg)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE != "builtin":
+                raise RuntimeError("vm_capture_svg requires engine='builtin'. For the Node sidecar, use vm_screenshot.")
+            return _impl_stage_render_svg(use_live_vm=True, output_svg=output_svg)
 
     @mcp.tool()
     def vm_package(
@@ -10479,18 +10792,20 @@ def build_server(transport: str = "stdio") -> Any:
         turbo: bool = False,
         framerate: Optional[int] = None,
         title: Optional[str] = None,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Package an .sb3/.pmp into standalone HTML or ZIP via @turbowarp/packager in the Node.js sidecar."""
-        opts: dict[str, Any] = {"target": target, "turbo": turbo}
-        if framerate is not None:
-            opts["framerate"] = framerate
-        if title:
-            opts["title"] = title
-        return NODE_SIDECAR.call("package", {
-            "path": str(ensure_file_path(path)),
-            "outputPath": str(ensure_file_path(output_path)),
-            "options": opts,
-        })
+        with _runtime_session_context(ctx, transport=transport, project_path=path) as _runtime_session:
+            opts: dict[str, Any] = {"target": target, "turbo": turbo}
+            if framerate is not None:
+                opts["framerate"] = framerate
+            if title:
+                opts["title"] = title
+            return NODE_SIDECAR.call("package", {
+                "path": str(ensure_file_path(path)),
+                "outputPath": str(ensure_file_path(output_path)),
+                "options": opts,
+            })
 
     @mcp.tool()
     def costume_svg_edit(path: str, target: str, costume_name: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
@@ -10568,7 +10883,13 @@ def build_server(transport: str = "stdio") -> Any:
     ) -> dict[str, Any]:
         """Transactional multi-edit: plan performs begin+atomic apply+preview in one call; then commit or rollback. commit=true on plan saves after validation/tests."""
         owner_scope = _request_owner_scope(ctx, transport=transport)
-        return _impl_project_edit(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit, owner_scope)
+        with _project_edit_runtime_context(
+            ctx, path=path, transaction_id=transaction_id, transport=transport
+        ):
+            return _impl_project_edit(
+                action, path, transaction_id, actions, allow_invalid,
+                tests, engine, detail, commit, owner_scope,
+            )
 
     @mcp.resource("scratch://guide/ai-workflow")
     def ai_workflow_guide() -> str:
@@ -10745,7 +11066,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             mcp.run()
     finally:
-        NODE_SIDECAR.close()
+        _close_all_runtime_sessions()
+        _DEFAULT_NODE_SIDECAR.close()
     return 0
 
 
