@@ -189,11 +189,13 @@ The bubblewrap process gets a fresh mount root; read-only system/toolchain
 directories and a small selected read-only `/etc` view; a retained-directory-
 descriptor bind of the private staging directory at `/work`; fresh tmpfs
 mounts for temporary, home, runtime, and other host locations; a cleared
-environment with only a fixed PATH and temporary HOME/cache; and unshared
-user, PID, IPC, network, UTS, and other namespaces supported by bubblewrap's
-`--unshare-all`. It starts a new terminal session, dies with its parent, and
-drops all capabilities before executing the rebuild command. The staging tree
-is the only writable host-backed filesystem tree exposed to lifecycle code.
+environment with only a fixed PATH and temporary HOME/cache. It requires
+`--unshare-user`, `--unshare-ipc`, `--unshare-pid`, `--unshare-net`,
+and `--unshare-uts` explicitly; `--unshare-cgroup-try` is best-effort.
+It also uses `--disable-userns` to prevent nested user namespaces. It starts a
+new terminal session, dies with its parent, and drops all capabilities before
+executing the rebuild command. The staging tree is the only writable
+host-backed filesystem tree exposed to lifecycle code.
 
 Sandbox mode fails closed unless Linux, bubblewrap, `/proc/self/fd`, a retained
 POSIX staging-directory descriptor, and Node/npm executables under the
@@ -209,10 +211,11 @@ or bubblewrap vulnerabilities. Build hooks that fetch external downloads
 unavailable. Windows AppContainer isolation has not been implemented: the
 existing Windows host opt-in remains same-identity and unsandboxed. Restricted
 tokens can reduce privileges but are not a network boundary; Job Objects add
-process-tree/resource management but do not isolate files or network. CI tests
-validate command construction and orchestration with a mocked launcher; they
-do not yet execute real bubblewrap namespaces or prove dependency/runtime
-compatibility.
+process-tree/resource management but do not isolate files or network. CI installs bubblewrap and executes a live smoke test against the production
+namespace/mount command. That probe verifies host-home and host-process
+invisibility, environment clearing, read-only `/usr`, writable staging, and
+host-loopback network isolation. It substitutes a probe command for npm and
+does not yet prove compatibility with real dependency lifecycle hooks.
 
 
 ## Extension URL and screenshot network policy
