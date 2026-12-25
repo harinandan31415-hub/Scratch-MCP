@@ -51,7 +51,7 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 - Pin third-party dependencies and use lockfiles.
 - Prefer non-root execution and OS-level sandboxing for real VMs and packagers.
 - Apply CPU, memory, wall-clock, output, and file-access budgets.
-- Use private temporary directories and clean them on success, failure, timeout, and cancellation. Transaction-begin source staging now uses an authorized input stream and exclusive destination creation; batch snapshots, rollback replacement, and temporary-directory cleanup still require a path-operation audit.
+- Use private temporary directories and clean them on success, failure, timeout, and cancellation. Transaction-begin source staging uses an authorized input stream and exclusive destination creation. Batch snapshots copy from an authorized staged-project handle into an exclusive file; failed batches restore from an authorized snapshot stream through atomic publication anchored to the private transaction directory. Snapshot unlink and temporary-directory cleanup remain pathname-based.
 - Continuously drain subprocess output; cap retained logs; validate response IDs and sizes.
 - Do not expose internal sidecar control methods to untrusted clients.
 

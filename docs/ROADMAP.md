@@ -33,7 +33,7 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Run sb2gs decompilation from the authorized source project's parent; keep other external-process working directories explicitly authorized or host-owned.
 - [x] Add no-follow archive reads, same-directory atomic ProjectStore publication, and exclusive SHA-256-verified backup creation using POSIX descriptor-relative and native Windows handle-relative helpers.
 - [x] Add path-swap regressions for ProjectStore load/save, notes read/write, fingerprint/cached project reads, transaction-begin staging, and shared input/output helper operations.
-- [ ] Complete the remaining direct-write and path-reopen audit. Notes, fingerprints, cached project reads, transaction-begin staging, and Python-generated sidecar.js/package.json publication now use shared security streams. Runtime-root creation, npm-managed package-lock.json/node_modules, and transaction batch snapshots/rollback/temporary cleanup remain under review.
+- [ ] Complete the remaining direct-write and path-reopen audit. Notes, fingerprints, cached project reads, transaction-begin staging, Python-generated sidecar.js/package.json publication, and batch snapshot/rollback data movement now use shared security streams. Runtime-root creation, npm-managed package-lock.json/node_modules, snapshot unlink, and transaction temporary-directory cleanup remain under review.
 - [x] Implement native Windows handle-relative/reparse-point protection for the shared path helpers. Strict Windows workspace mode fails closed if this backend is unavailable; platforms without either native backend retain a best-effort fallback.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [ ] Enforce remote-extension redirect and DNS/network policy at connection time.
@@ -110,7 +110,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Audit runtime-root creation and npm-managed package-lock.json/node_modules writes, then transaction batch snapshots, rollback, and temporary-directory cleanup.
+1. Audit runtime-root creation and npm-managed package-lock.json/node_modules writes, then snapshot unlink and transaction temporary-directory cleanup.
 2. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary; exact starting-URL trust alone is insufficient.
 3. Isolate runtime sessions and transaction ownership by client and project.
 4. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
