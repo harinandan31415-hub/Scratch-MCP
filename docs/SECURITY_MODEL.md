@@ -40,11 +40,13 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 - No remote extension loads by default.
 - Custom extension registration requires an explicit request plus exact host-owned trust configured through SCRATCH_MCP_TRUSTED_EXTENSION_URLS, a JSON array of public HTTP(S) URLs. Empty configuration trusts nothing; malformed configuration fails closed; inline data URLs cannot be trusted.
 - Model-provided approved_by_user and allow_unsandboxed fields are not trust grants. allow_unsandboxed expresses that the custom extension operation was requested; the host policy makes the authorization decision.
-- VM loading and screenshots pass only URLs that are both registered in the project and exactly trusted by the host. Model-provided allowed_extension_urls can narrow the set, never expand it. The Node sidecar receives allowRemoteExtensions=false.
 - HTTPS is required by default. HTTP additionally requires SCRATCH_MCP_ALLOW_INSECURE_EXTENSION_HTTP=true and an exact host-policy entry.
 - Parse and validate URLs; reject credentials, local/internal hosts, non-global literal IPs, malformed host forms, controls, and unsafe schemes.
-- Apply network policy at connection time, not just when examining the initial URL string. Exact starting-URL trust is implemented; redirect and DNS-rebinding enforcement for real extension fetches remains open.
-- Screenshot rendering blocks arbitrary network requests and uses the same exact host-trusted extension set. Record extension IDs, URLs, trust state, and the approval decision in the operation report.
+- For vm_screenshot, the host resolves each unique trusted HTTP(S) hostname once and rejects the full DNS answer set if any answer is not globally routable. The screenshot sidecar dials the pinned numeric address directly while preserving the original Host header, TLS SNI, and certificate identity check.
+- The screenshot Playwright BrowserContext intercepts HTTP(S) requests, fulfils only exact host-trusted GET URLs, and rejects 3xx responses rather than following redirects. Service workers are blocked, WebSockets are closed, and WebRTC/WebTransport/EventSource constructors are disabled in page and dedicated-worker contexts; global and prototype constructor paths are sealed. Dedicated Worker scripts run through a recursive Blob bootstrap that rebases classic importScripts relative URLs to the original worker script URL. SharedWorker is blocked. Older Playwright without WebSocket routing fails closed.
+- The persistent Node VM rejects remote HTTP(S) extension loads because it does not have a connection-pinned fetch transport. Do not interpret the host trust list as permission to load remote extensions through vm_load.
+- The worker bootstrap still presents self.location.href as the temporary Blob URL; classic importScripts base paths are rebased, but runtime code that inspects its own location may observe a different URL. No live runtime/editor conformance test has been performed.
+- These controls are scoped to vm_screenshot. They are not a process-wide egress firewall, OS network sandbox, or proof that every worker/engine-specific or sidecar network path is covered. DNS and Node routing tests use mocked resolver results and source-contract assertions. Record extension IDs, URLs, trust state, and the approval decision in the operation report.
 
 ## Process and runtime isolation
 
@@ -166,17 +168,26 @@ default. Plain HTTP additionally requires
 credentials, local/internal hostnames, non-global literal IPs, malformed host
 forms, controls/backslashes, and oversized `data:` URLs.
 
-The VM loader still supports its explicit `allow_remote_extensions=true`
-override; this intentionally permits arbitrary remote extension loading and
-should be used only for trusted projects. The separate
-`allowed_extension_urls` input is validated as an exact allowlist.
+The persistent Node VM loader now rejects all remote HTTP(S)
+custom-extension loads, regardless of project registration or model-provided
+allow_remote_extensions. The screenshot path is separate: host-side DNS
+resolution validates every answer and passes a numeric public address to the
+sidecar; the sidecar connects to that address while verifying TLS against the
+original hostname. BrowserContext request routing accepts only exact trusted
+GET URLs and rejects redirects. Service workers are blocked; WebSockets are
+closed; WebRTC/WebTransport/EventSource are disabled in page and dedicated
+worker contexts. SharedWorker is blocked.
 
-Screenshot rendering is more restrictive: it blocks arbitrary network
-requests. When `allow_remote_extensions=true`, only valid extension URLs
-already registered in that project are allowed; redirects to other hosts are
-blocked. Local `data:`, `about:`, and `blob:` resources remain available.
-The URL policy does not resolve DNS, so it cannot detect a public hostname
-that later resolves to a private address or changes through DNS rebinding.
+Dedicated workers are bootstrapped through a Blob URL to install the same
+network restrictions before the original script runs. Classic importScripts()
+relative arguments are rebased against the original worker script URL, but
+self.location.href still identifies the Blob bootstrap. This compatibility
+difference needs matching-runtime verification.
+
+The screenshot restrictions are not a process-wide egress firewall or OS
+sandbox. DNS tests use mocked resolver answers, and Node behavior is covered by
+source-contract assertions; live network fetches and full editor/runtime
+conformance remain unverified.
 
 
 ## Portable single-file distribution

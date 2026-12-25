@@ -48,7 +48,7 @@ A generated single-file distribution is optional. It may be retained for a concr
 ### 7. Security and platform services
 - Central path policy and capability authorization.
 - Archive validation and resource budgets.
-- Network policy, extension trust, process isolation, and cancellation/timeouts.
+- Network policy, extension trust, process isolation, and cancellation/timeouts. The screenshot adapter uses host-resolved public IP pins, original-host TLS verification, exact URL/GET routing, redirect rejection, service-worker/WebSocket blocking, and dedicated-worker bootstrap guards. SharedWorker is blocked and persistent Node VM remote extensions fail closed. These controls are screenshot-scoped, not application-wide egress isolation.
 - Per-project locks, atomic writes, backups, transaction ownership, audit logs, and recovery.
 
 ## Suggested package layout
@@ -143,6 +143,7 @@ Do not create redundant tools merely to increase the tool count. A small number 
 - All path-bearing operations, including sidecars, backups, notes, temporary files, imports, exports, and checkpoints, must use the same policy. The migration is incomplete: notes, fingerprints, cached project reads, transaction-begin staging, sidecar/package publication, batch snapshot/rollback data movement, snapshot-file deletion, recursive transaction-directory cleanup, runtime-root creation, and npm/Node cwd selection use shared helpers. Individual npm-managed package-lock.json/node_modules child-entry writes remain pathname-managed; runtime-root fallback on unsupported non-strict platforms is weaker by design.
 - Directory enumerators constrain glob patterns to one filename component, do not follow symlinked directories or junctions, and authorize each matched regular file beneath the selected root.
 - Checkpoint enumeration must authorize each regular child beneath the backup directory and skip symlink/reparse-point entries. External processes must run only from an explicitly authorized project directory or a host-managed runtime root.
+- Screenshot network controls are separate from the persistent VM loader. vm_screenshot uses DNS-pinned numeric destinations and browser request controls; vm_load rejects remote HTTP(S) custom extensions until it has an equivalent pinned transport. Dedicated Worker bootstrap preserves classic relative importScripts bases, but worker self.location.href remains the Blob URL; SharedWorker remains disabled pending runtime compatibility evidence.
 - The same validation and authorization rules apply to direct tools and transactional tools.
 - Runtime sessions and transactions are scoped to an authenticated client and project; no shared implicit global VM state.
 - User authorization is an actual host/user decision, never a model-supplied boolean.

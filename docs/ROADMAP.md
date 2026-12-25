@@ -39,7 +39,9 @@ The modular Python package is the source of truth. A single-file build is option
 - [ ] Finish the remaining direct-write/path-reopen audit. Project notes, project archives, transaction staging/snapshots/cleanup, sidecar/package publication, runtime-root creation, and npm/Node cwd selection now use shared security primitives. npm still manages package-lock.json and node_modules child entries by pathname, leaving a narrower same-user race after preflight.
 - [x] Implement native Windows handle-relative/reparse-point protection for the shared path helpers. Strict Windows workspace mode fails closed if this backend is unavailable; platforms without either native backend retain a best-effort fallback.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
-- [ ] Enforce remote-extension redirect and DNS/network policy at connection time.
+- [x] Enforce screenshot extension HTTP(S) policy at the connection boundary: resolve and validate the complete DNS answer set, dial a pinned public IP, preserve the original TLS identity, allow exact trusted GET URLs only, and reject redirects.
+- [x] Restrict screenshot browser egress: block service workers and WebSockets, disable WebRTC/WebTransport/EventSource, recursively guard dedicated workers, and block SharedWorker.
+- [ ] Add an equivalent connection-pinned transport to the persistent Node VM before enabling remote extension loads there; it currently fails closed.
 - [ ] Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
 - [ ] Add the remaining adversarial, interruption, rollback, and cross-client integration tests.
 
@@ -113,10 +115,11 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary; exact starting-URL trust alone is insufficient.
-2. Scope runtime sessions and transaction ownership by authenticated client and project.
-3. Revisit npm-managed package-lock.json/node_modules child-entry write races; cwd anchoring does not eliminate same-user entry swaps.
-4. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
-5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
+1. Scope runtime sessions and transaction ownership by authenticated client and project.
+2. Revisit npm-managed package-lock.json/node_modules child-entry write races; cwd anchoring does not eliminate same-user entry swaps.
+3. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
+4. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
+5. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
+6. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
 
 Every task should be a small reviewed change with tests. Do not begin a broad rewrite or add low-value tools while these foundational guarantees are missing.
