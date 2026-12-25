@@ -687,6 +687,58 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                     "rollback", transaction_id=transaction_id
                 )
 
+    def test_project_edit_batch_snapshot_cleanup_uses_directory_relative_unlink(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+                transaction_id = begun["transaction_id"]
+                session = LEGACY._edit_get(transaction_id)
+                unlink = LEGACY._unlink_file_in_directory
+                self.assertTrue(callable(unlink))
+                try:
+                    with patch.object(LEGACY, "_unlink_file_in_directory", wraps=unlink) as cleanup:
+                        with patch.object(
+                            LEGACY, "_edit_apply_one",
+                            side_effect=RuntimeError("injected batch failure"),
+                        ):
+                            failed = LEGACY._impl_project_edit_impl(
+                                "apply", transaction_id=transaction_id,
+                                actions=[{"op": "injected", "params": {}}],
+                            )
+                        self.assertEqual(failed["status"], "apply_failed")
+                        cleanup.assert_called_once_with(
+                            session["work_dir"],
+                            Path(session["staged_path"]).with_name(
+                                f"batch-{cleanup.call_args.args[1].split('-')[1].split('.')[0]}.snapshot"
+                            ).name,
+                            missing_ok=True,
+                        )
+
+                    with patch.object(LEGACY, "_unlink_file_in_directory", wraps=unlink) as cleanup:
+                        with patch.object(LEGACY, "_edit_apply_one", return_value={}):
+                            staged = LEGACY._impl_project_edit_impl(
+                                "apply", transaction_id=transaction_id,
+                                actions=[{"op": "test_noop", "params": {}}],
+                            )
+                        self.assertEqual(staged["status"], "staged")
+                        cleanup.assert_called_once()
+                        self.assertEqual(cleanup.call_args.args[0], session["work_dir"])
+                        self.assertTrue(cleanup.call_args.args[1].endswith(".snapshot"))
+                finally:
+                    LEGACY._impl_project_edit_impl(
+                        "rollback", transaction_id=transaction_id
+                    )
+
+
+
     def test_strict_workspace_rejects_backup_directory_symlink_escape(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

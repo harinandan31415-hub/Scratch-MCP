@@ -8,4 +8,5 @@ __all__ = [
     "configured_trusted_extension_urls", "require_trusted_extension_url", "require_unique_member", "resolve_configured_path", "validate_member_name",
     "validate_output_member_names", "validate_zip_infos", "atomic_output_file", "atomic_output_file_in_directory",
     "descriptor_relative_io_available", "exclusive_output_file", "open_authorized_file",
+    "unlink_file_in_directory",
 ]

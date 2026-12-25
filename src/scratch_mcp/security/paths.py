@@ -258,7 +258,9 @@ def _windows_close_handle(handle) -> None:
             api["kernel32"].CloseHandle(api["wintypes"].HANDLE(handle))
 
 
-def _windows_verify_handle(handle, *, directory: bool, display_name: str) -> None:
+def _windows_verify_handle(
+    handle, *, directory: bool, display_name: str, allow_reparse: bool = False
+) -> None:
     api = _windows_api()
     if api is None:
         raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
@@ -271,7 +273,8 @@ def _windows_verify_handle(handle, *, directory: bool, display_name: str) -> Non
     if not ok:
         raise ctypes.WinError(ctypes.get_last_error())
     attributes = int(info.FileAttributes)
-    if attributes & 0x00000400:  # FILE_ATTRIBUTE_REPARSE_POINT
+    is_reparse = bool(attributes & 0x00000400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    if is_reparse and not allow_reparse:
         raise PathPolicyError(f"Refusing a Windows reparse-point path component: {display_name}")
     if attributes & 0x00000040:  # FILE_ATTRIBUTE_DEVICE
         raise PathPolicyError(f"Refusing a Windows device path component: {display_name}")
@@ -313,6 +316,7 @@ def _windows_open_relative_component(
     directory: bool,
     create: bool = False,
     writable: bool = False,
+    allow_reparse: bool = False,
 ):
     """Open or exclusively create one child relative to a retained directory handle."""
     _windows_validate_component(name)
@@ -373,7 +377,10 @@ def _windows_open_relative_component(
     _windows_raise_ntstatus(int(status), name)
     handle = output_handle.value
     try:
-        _windows_verify_handle(handle, directory=directory, display_name=name)
+        _windows_verify_handle(
+            handle, directory=directory, display_name=name,
+            allow_reparse=allow_reparse,
+        )
         return handle
     except Exception:
         _windows_close_handle(handle)
@@ -764,6 +771,87 @@ def atomic_output_file(
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def unlink_file_in_directory(
+    directory: str | os.PathLike[str],
+    filename: str | os.PathLike[str],
+    *,
+    missing_ok: bool = True,
+) -> bool:
+    """Unlink one child relative to a retained directory handle.
+
+    The caller is responsible for selecting and authorizing the directory.
+    POSIX uses unlinkat semantics through a directory descriptor. Native
+    Windows opens the child with FILE_OPEN_REPARSE_POINT and marks that opened
+    entry for deletion, so a raced file symlink is removed rather than followed.
+    Platforms without either native backend use a documented best-effort
+    pathname fallback; strict mode fails closed.
+    """
+    name = _validate_child_filename(filename)
+    root = pathlib.Path(directory).expanduser()
+    if not root.is_absolute():
+        root = pathlib.Path(os.path.abspath(root))
+
+    if descriptor_relative_io_available():
+        parent_fd = _open_directory_fd(root)
+        try:
+            try:
+                os.unlink(name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                if not missing_ok:
+                    raise
+                return False
+            os.fsync(parent_fd)
+            return True
+        finally:
+            os.close(parent_fd)
+
+    if os.name == "nt":
+        if native_windows_handle_io_available():
+            parent_handle = _windows_open_directory_handle(root, writable=True)
+            child_handle = None
+            try:
+                child_handle = _windows_open_relative_component(
+                    parent_handle,
+                    name,
+                    directory=False,
+                    writable=True,
+                    allow_reparse=True,
+                )
+                _windows_mark_handle_for_delete(child_handle)
+                return True
+            except FileNotFoundError:
+                if not missing_ok:
+                    raise
+                return False
+            finally:
+                if child_handle is not None:
+                    _windows_close_handle(child_handle)
+                _windows_close_handle(parent_handle)
+        if _mode() == "strict":
+            raise PathPolicyError(
+                "Strict workspace mode on Windows requires native handle-relative deletion."
+            )
+
+    if _mode() == "strict":
+        raise PathPolicyError(
+            "Strict mode requires descriptor-relative or native Windows file deletion."
+        )
+
+    try:
+        resolved_root = root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise PathPolicyError(f"Cannot resolve deletion directory {root}: {exc}") from exc
+    if not resolved_root.is_dir():
+        raise PathPolicyError(f"Deletion root is not a directory: {resolved_root}")
+    try:
+        (resolved_root / name).unlink()
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+        return False
+    return True
 
 
 def _validate_child_filename(filename: str | os.PathLike[str]) -> str:

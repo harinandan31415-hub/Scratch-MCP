@@ -459,6 +459,7 @@ try:
         PathPolicyError as _PathPolicyError,
         atomic_output_file as _atomic_output_file,
         atomic_output_file_in_directory as _atomic_output_file_in_directory,
+        unlink_file_in_directory as _unlink_file_in_directory,
         exclusive_output_file as _exclusive_output_file,
         open_authorized_file as _open_authorized_file,
         path_policy_status as _path_policy_status,
@@ -482,6 +483,7 @@ except ImportError as _security_exc:
     _PathPolicyError = PermissionError
     _atomic_output_file = None
     _atomic_output_file_in_directory = None
+    _unlink_file_in_directory = None
     _exclusive_output_file = None
     _open_authorized_file = None
     _path_policy_status = None
@@ -800,6 +802,18 @@ def _atomic_runtime_child_stream(directory: str | os.PathLike[str], filename: st
         output_context = _legacy_atomic_output_file(pathlib.Path(directory) / filename)
     with output_context as stream:
         yield stream
+
+
+def _unlink_transaction_child(directory: str | os.PathLike[str], filename: str) -> None:
+    """Remove one transaction-private child without reopening its parent by path."""
+    if _unlink_file_in_directory is not None:
+        _unlink_file_in_directory(directory, filename, missing_ok=True)
+        return
+    if os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower() == "strict":
+        raise RuntimeError(
+            "Strict mode requires the Scratch MCP v5 transaction-child deletion helper."
+        )
+    (pathlib.Path(directory) / filename).unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -8730,12 +8744,12 @@ def _impl_project_edit_impl(
                 else:
                     with _atomic_output_stream(staged_path) as staged_stream:
                         shutil.copyfileobj(snapshot_stream, staged_stream, 1024 * 1024)
-            snapshot.unlink(missing_ok=True)
+            _unlink_transaction_child(session["work_dir"], snapshot.name)
             session["applied"] = applied_before
             _invalidate_project_cache(staged_path)
             return {"transaction_id": transaction_id, "status": "apply_failed", "rolled_back_batch": True, "results": results, "applied_count": len(session["applied"]), "note": "The entire failed batch was reverted; earlier transaction batches remain staged."}
         else:
-            snapshot.unlink(missing_ok=True)
+            _unlink_transaction_child(session["work_dir"], snapshot.name)
         validation = validate_project(staged_path)
         return {"transaction_id": transaction_id, "status": "staged", "applied_count": len(session["applied"]), "results": results, "validation": {"ok": validation["ok"], "errors": validation["errors"][:20], "warnings": validation["warnings"][:20]}}
     if action == "preview":
