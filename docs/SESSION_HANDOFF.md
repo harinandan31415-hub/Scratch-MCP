@@ -29,24 +29,28 @@ The modular Python package is canonical. The historic single-file implementation
 - Existing extracted areas include archive/path/URL security, project indexing, pseudocode rendering, semantic diffing, and similarity.
 - The v5 regression workflow builds and tests an optional portable bundle. This must not remain an architectural requirement.
 
-## Completed reliability findings
+## Completed reliability and security findings
 
-- Strict-workspace transaction staging is created beside the authorized source project. Transaction sessions are published only after successful initialization, and initialization failures clean up their temporary directory.
-- Project-edit commits use a shared per-canonical-project re-entrant lock around the optimistic fingerprint check and final atomic persistence. Direct ProjectStore.save_atomic() writes use the same lock.
-- Automatic save backups and manual checkpoints use exclusive file creation, microsecond UTC timestamps plus UUID tokens, and SHA-256 verification of the copied bytes.
-- Regression coverage proves the pre-fix race and timestamp collision, then passes after the implementation. CI ran 85 unit tests, the legacy self-test, the generated bundle build, and the generated bundle self-test.
+- Strict-workspace transaction staging and initialization cleanup are covered by regression tests.
+- Project-edit commits hold one canonical-path lock across optimistic fingerprint verification and final atomic persistence; direct ProjectStore saves share that lock.
+- Automatic backups and manual checkpoints use exclusive creation, timestamp-plus-UUID names, and SHA-256 content verification.
+- Derived project-notes files and backup directories are resolved and authorized, closing the in-workspace symlink escapes.
+- Runtime sidecar children (sidecar.js, package.json, package-lock.json, node_modules) are containment-checked beneath the configured runtime root before setup, readiness checks, or process launch.
+- Custom extension registration and VM/screenshot loading require exact host-owned URL trust in SCRATCH_MCP_TRUSTED_EXTENSION_URLS. Model-provided approved_by_user is ignored; allow_unsandboxed expresses intent only; allowed_extension_urls can narrow but never add trust.
+- Test-first commits reproduced the transaction race, timestamp collision, notes/backup symlink escapes, sidecar child symlink escapes, and model-only extension trust bypass before their fixes.
+- Latest validated change set: 92 unit tests; v4 CLI and contract checks; legacy self-test; portable bundle build and bundle self-test all passed. The sidecar and extension-trust implementation commits have passing push and PR-synchronize workflows.
 
 ## Remaining engineering concerns
 
-1. Model-supplied approval booleans are not a real authorization mechanism for unsandboxed extensions. Use actual user/host confirmation and a persistent trust policy.
-2. Runtime state is process-global (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE). Multi-client HTTP use needs client/project-scoped sessions.
-3. Path authorization must be audited for every source, destination, notes, checkpoint, backup, temporary, import/export, and runtime-sidecar path, including symlink and TOCTOU boundaries.
+1. Complete filesystem authorization across remaining input/output paths, import/export, temporary paths, external-process working directories, and TOCTOU boundaries.
+2. Enforce extension redirect and DNS/network policy at connection time. Current host trust approves exact starting URLs but does not fully prevent redirects or DNS rebinding during real extension fetches.
+3. Runtime state is process-global (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE). Multi-client HTTP use needs client/project-scoped sessions and transaction ownership.
 4. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by the current built-in self-tests.
 
 ## Next task order
 
-1. Audit central path authorization across every MCP tool and sidecar, including symlink/TOCTOU boundaries.
-2. Design real authorization for custom extension registration/loading; do not accept model-provided booleans as proof.
+1. Finish the remaining path audit, including import/export, external-process working directories, and TOCTOU boundaries.
+2. Add connection-time redirect and DNS-rebinding protection for real extension fetches.
 3. Design client/project-scoped runtime sessions and transaction ownership.
 4. Extract project persistence and editing services into src/scratch_mcp/ with compatibility wrappers and parity tests.
 5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and continue complete editor-parity coverage.
