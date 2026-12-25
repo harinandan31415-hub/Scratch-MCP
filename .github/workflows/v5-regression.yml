@@ -179,7 +179,8 @@ jobs:
               "src/scratch_mcp/security/paths.py",
               "src/scratch_mcp/security/archives.py",
               "src/scratch_mcp/security/urls.py",
-              "tests/test_windows_path_security.py"
+              "tests/test_windows_path_security.py",
+              "tests/test_path_policy.py"
             ];
             for (const file of files) {
               const response = await github.rest.repos.getContent({
@@ -208,4 +209,7 @@ jobs:
 
       - name: Run native Windows filesystem tests
         run: python -m unittest discover -s tests -p "test_windows_path_security.py" -v
+
+      - name: Run shared path-policy tests on Windows
+        run: python -m unittest discover -s tests -p "test_path_policy.py" -v
 
