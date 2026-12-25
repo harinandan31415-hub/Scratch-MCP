@@ -551,5 +551,20 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertEqual(captured.get("cwd"), str(workspace.resolve()))
 
 
+
+    def test_path_redirection_detector_rejects_windows_reparse_points_on_python311(self) -> None:
+        entry = Path("synthetic-reparse-point")
+        metadata = type(
+            "FakeStatResult",
+            (),
+            {
+                "st_mode": LEGACY.stat_lib.S_IFDIR,
+                "st_file_attributes": 0x400,
+            },
+        )()
+        with patch.object(type(entry), "lstat", return_value=metadata):
+            self.assertTrue(LEGACY._path_is_link_or_junction(entry))
+
+
 if __name__ == "__main__":
     unittest.main()
