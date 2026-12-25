@@ -904,9 +904,20 @@ class ProjectStore:
                 if not isinstance(check.get("targets"), list):
                     raise IOError("Verification readback failed: targets missing.")
 
-            if create_backup and p.is_file():
-                bdir = p.parent / BACKUP_DIR_NAME
-                backup_path = str(_create_project_backup(p, bdir))
+            if create_backup:
+                if _open_authorized_file is not None:
+                    try:
+                        with _open_authorized_file(p):
+                            pass
+                    except FileNotFoundError:
+                        project_exists = False
+                    else:
+                        project_exists = True
+                else:
+                    project_exists = p.is_file()
+                if project_exists:
+                    bdir = p.parent / BACKUP_DIR_NAME
+                    backup_path = str(_create_project_backup(p, bdir))
 
         # Keep AI read indexes coherent after every atomic project write.
         _invalidate = globals().get("_invalidate_project_cache")
