@@ -654,3 +654,125 @@ class LegacyPathIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_sprite3_export_failure_preserves_existing_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            sprite = {
+                "isStage": False,
+                "name": "Cat",
+                "variables": {},
+                "lists": {},
+                "blocks": {},
+                "comments": {},
+                "costumes": [],
+                "sounds": [],
+                "broadcasts": {},
+            }
+            project = {
+                "targets": [
+                    {
+                        "isStage": True,
+                        "name": "Stage",
+                        "variables": {},
+                        "lists": {},
+                        "blocks": {},
+                        "comments": {},
+                        "costumes": [],
+                        "sounds": [],
+                        "broadcasts": {},
+                    },
+                    sprite,
+                ],
+                "monitors": [],
+                "extensions": [],
+            }
+            with zipfile.ZipFile(project_path, "w") as archive:
+                archive.writestr("project.json", json.dumps(project))
+
+            destination = workspace / "cat.sprite3"
+            previous_export = b"previous complete export"
+            destination.write_bytes(previous_export)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY.zipfile.ZipFile,
+                "writestr",
+                side_effect=OSError("injected archive write failure"),
+            ):
+                with self.assertRaisesRegex(OSError, "injected archive write failure"):
+                    LEGACY.ProjectStore.export_sprite3(
+                        str(project_path), "Cat", str(destination)
+                    )
+
+            self.assertEqual(destination.read_bytes(), previous_export)
+
+    def test_sprite3_import_rejects_final_symlink_swap_after_authorization(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+
+            source = workspace / "source.sprite3"
+            external = outside / "external.sprite3"
+
+            def write_sprite(path: Path, name: str) -> None:
+                sprite = {
+                    "isStage": False,
+                    "name": name,
+                    "variables": {},
+                    "lists": {},
+                    "blocks": {},
+                    "comments": {},
+                    "costumes": [],
+                    "sounds": [],
+                    "broadcasts": {},
+                }
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("sprite.json", json.dumps(sprite))
+
+            write_sprite(source, "WorkspaceSprite")
+            write_sprite(external, "ExternalSprite")
+            original_ensure = LEGACY.ensure_file_path
+            swapped = False
+
+            def authorize_then_swap(raw_path):
+                nonlocal swapped
+                resolved = original_ensure(raw_path)
+                if Path(raw_path) == source and not swapped:
+                    swapped = True
+                    source.unlink()
+                    try:
+                        source.symlink_to(external)
+                    except (OSError, NotImplementedError):
+                        self.skipTest("File symlinks are unavailable in this environment")
+                return resolved
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY, "ensure_file_path", side_effect=authorize_then_swap
+            ):
+                with self.assertRaises(PermissionError):
+                    LEGACY.ProjectStore.import_sprite3(
+                        str(project_path), str(source)
+                    )
+
+            self.assertTrue(swapped)
+            imported, _ = LEGACY.ProjectStore.load(str(project_path))
+            self.assertEqual(
+                [target["name"] for target in imported["targets"]],
+                ["Stage"],
+            )
+\n\nif __name__ == "__main__":\n    unittest.main()\n
