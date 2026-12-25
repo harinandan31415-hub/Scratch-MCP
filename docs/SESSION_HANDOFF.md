@@ -30,7 +30,7 @@ The modular Python package is canonical. The historic single-file implementation
 - Test-first commit 0429a93 added project-store path-swap regressions; Actions run 51733943051 reproduced both gaps (99 tests, two failures): load could follow a file changed to an external symlink after authorization, and save could publish through a parent changed to an external symlink.
 - The new `src/scratch_mcp/security/paths.py` helpers provide descriptor-relative, no-follow opens, atomic same-directory output, and exclusive file creation on POSIX systems that expose `dir_fd`, `O_NOFOLLOW`, and `O_DIRECTORY`. `ProjectStore.load()` reads from an authorized open file handle; `save_atomic()` verifies a temporary archive and publishes it with a directory-relative rename; automatic backups use an authorized source handle and an exclusive destination handle with SHA-256 checks.
 - Coverage commit b3943db added direct race-injection tests for the open and atomic-output primitives. The capability check is cached at module import (commit 93131c4), so monkeypatching `os.open` in a test cannot silently change the selected security strategy.
-- PR-synchronize run 51734506623 passed the complete workflow with 102 tests, frozen v4 CLI/source-contract checks, the legacy self-test, deterministic bundle generation, and generated-bundle self-test. Push run 51734499513 was still pending at the latest check; do not count it as passed.
+- Push run 51734499513 and PR-synchronize run 51734506623 both passed the complete workflow with 102 tests each, frozen v4 CLI/source-contract checks, the legacy self-test, deterministic bundle generation, and generated-bundle self-test.
 
 ## Current implementation facts
 
