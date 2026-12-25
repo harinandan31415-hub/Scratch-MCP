@@ -62,3 +62,13 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Fix commit 19e8931 introduced a shared authorized folder scanner for batch diff and legacy/modular similarity. Patterns are filename-only; recursive traversal prunes symlinks and junctions; every matched file is canonicalized, checked to remain beneath the selected root, authorized, and verified as a regular file before it is returned to callers.
 - Push run 51732535882 and PR-synchronize run 51732541743 passed the complete GitHub Actions regression workflow, including compile, frozen v4 CLI/source-contract checks, unit tests, legacy self-test, deterministic bundle build, and bundle self-test.
 - The broader audit is not complete. Direct export helpers still include some in-place destination writes; canonicalize-then-open/replace TOCTOU races require a stronger descriptor-relative design. No local checkout was available, so validation was performed only by GitHub Actions.
+
+
+## 2026-12-25 — Checkpoint enumeration and decompiler working directory
+
+- A strict-workspace regression showed checkpoint listing followed a symlink entry inside the authorized backup directory and returned it as a normal checkpoint. Test-first commit a329334 failed on push run 51732895004 (95 tests, one failure).
+- Fix commit 8c56cd7 skips symbolic links and Windows reparse-point entries, then independently resolves and authorizes each remaining regular checkpoint file and confirms it stays beneath the canonical backup directory. The reparse-point check uses lstat metadata so Python 3.11 does not depend on Path.is_junction(), which was added in Python 3.12.
+- A second regression showed the sb2gs decompiler inherited the MCP server's current working directory. This made its implicit output location unrelated to the authorized project path. Test-first commit e584d13 failed on push run 51733049382 and PR-synchronize run 51733055127 (96 tests, one failure).
+- Fix commit 3fc1e49 passes the canonical source path to sb2gs and sets cwd to its authorized parent. The optional output directory continues to be separately passed through ensure_file_path(). The goboscript build path already uses the authorized project directory as cwd.
+- Final push run 51733137470 and PR-synchronize run 51733142646 passed with 96 tests and all compile, CLI, frozen v4 contract, legacy self-test, deterministic bundle, and generated-bundle self-test gates.
+- Remaining filesystem work: some export helpers still write directly to authorized output paths rather than using one atomic-output helper, and path-based canonicalize-then-open/replace sequences still have TOCTOU races. The full audit remains open. Validation used GitHub Actions; no local checkout was available.
