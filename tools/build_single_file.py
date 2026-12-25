@@ -104,9 +104,10 @@ if not _V5_SRC_DIR.is_dir():
 
 
 def extract_server_contract(source: str) -> dict[str, Any]:
-    start = source.find("def build_server()")
-    if start < 0:
+    match = re.search(r"(?m)^def build_server\\s*\\(", source)
+    if match is None:
         raise ValueError("Could not locate build_server() in the compatibility server.")
+    start = match.start()
     end = source.find("\n    return mcp", start)
     if end < 0:
         raise ValueError("Could not locate the end of the MCP registration block.")
