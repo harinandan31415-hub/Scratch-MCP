@@ -37,9 +37,9 @@ class TransactionOwnershipTests(unittest.TestCase):
             begun = LEGACY._impl_project_edit("begin", path=path, owner_scope="client-a")
             txid = begun["transaction_id"]
 
-            with self.assertRaises(PermissionError):
+            with self.assertRaisesRegex(ValueError, "Unknown or expired transaction_id"):
                 LEGACY._impl_project_edit("preview", transaction_id=txid, owner_scope="client-b")
-            with self.assertRaises(PermissionError):
+            with self.assertRaisesRegex(ValueError, "Unknown or expired transaction_id"):
                 LEGACY._impl_project_edit("rollback", transaction_id=txid, owner_scope="client-b")
 
             preview = LEGACY._impl_project_edit("preview", transaction_id=txid, owner_scope="client-a")
@@ -58,7 +58,7 @@ class TransactionOwnershipTests(unittest.TestCase):
             self.assertEqual(planned["status"], "ready_to_commit")
             txid = planned["transaction_id"]
             self.assertEqual(LEGACY._EDIT_SESSIONS[txid]["owner_scope"], "client-a")
-            with self.assertRaises(PermissionError):
+            with self.assertRaisesRegex(ValueError, "Unknown or expired transaction_id"):
                 LEGACY._impl_project_edit("rollback", transaction_id=txid, owner_scope="client-b")
             LEGACY._impl_project_edit("rollback", transaction_id=txid, owner_scope="client-a")
 
