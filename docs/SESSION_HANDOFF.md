@@ -10,9 +10,10 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: `v5-next`. Latest live npm lifecycle integration commit: `03b73e597837929aad66ed8c4d15aa448d5a7d9219a75373904ec6e04b2a4f9c`; this adds a real local npm `install`-hook test inside the bubblewrap sandbox. PR #2 remains the active review vehicle; keep it open and in draft.
+- Current working branch: `v5-next`. Latest code commit: [`5035bf1`](https://github.com/harinandan31415-hub/Scratch-MCP/commit/5035bf1ccdac2bfeb903f61b3ad88dc616496c8385343006d6a5daa6c0b978e6), which switches screenshot loading and the real dependency smoke test to the published `@turbowarp/scaffolding/min` export and adds regression coverage. PR #2 remains the active review vehicle; keep it open and in draft.
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - Latest live npm-sandbox validation: push run [51776593649](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51776593649) and PR-synchronize run [51776600037](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51776600037) passed. Ubuntu ran 175 tests, including a real bubblewrap namespace/mount smoke test and a real `npm rebuild --offline` invocation that executed a local dependency's `install` hook. Windows passed 22 native filesystem-security tests and 26 shared path-policy tests (5 expected skips). Frozen v4 contracts, CLI checks, compilation, deterministic bundle generation, legacy self-test, and generated-bundle self-test passed.
+- Latest code validation attempt: push run [51793499775](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51793499775) and PR-synchronize run [51793505020](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51793505020) are still running at this handoff edit. On the push run, the Windows filesystem-security job and the Ubuntu v4 compatibility job have passed; the full pinned Scratch/PenguinMod/TurboWarp/Playwright dependency job remains in progress. Do not claim the new dependency smoke test passes until both runs complete.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
 - Draft PR [#2](https://github.com/harinandan31415-hub/Scratch-MCP/pull/2) remains open, unmerged, and targeted at `v5-foundation`. Keep it in draft; do not merge or mark it ready.
@@ -79,7 +80,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Next task order
 
-1. Test sandboxed setup against the actual pinned Scratch VM, TurboWarp Packager, PenguinMod, and optional Playwright dependency sets; then evaluate a separate Windows AppContainer backend (or an explicitly managed low-privilege service identity).
+1. Finish and interpret the actual pinned Scratch VM, TurboWarp Packager, PenguinMod, and optional Playwright dependency smoke tests from runs 51793499775 and 51793505020. Fix any remaining package/runtime compatibility findings, then implement and test a separate Windows AppContainer backend (or evaluate an explicitly managed low-privilege service identity).
 2. Implement a connection-pinned persistent Node VM extension transport only if remote custom-extension loading is required; the current path fails closed.
 3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes.
 4. Continue modular extraction of project persistence/editing behind compatibility adapters and parity tests.
