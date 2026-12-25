@@ -109,11 +109,18 @@ class SidecarSetupTests(unittest.TestCase):
                 with patch.object(
                     client, "_runtime_child_path", side_effect=resolve_then_swap
                 ):
-                    with self.assertRaises(PermissionError):
-                        client.setup(install=False)
+                    client.setup(install=False)
 
                 self.assertTrue(swapped)
                 self.assertEqual(target.read_text(encoding="utf-8"), "outside sentinel")
+                self.assertFalse(link.is_symlink())
+                if child_name == "sidecar.js":
+                    self.assertEqual(
+                        link.read_text(encoding="utf-8"), LEGACY._NODE_SIDECAR_JS
+                    )
+                else:
+                    package = json.loads(link.read_text(encoding="utf-8"))
+                    self.assertEqual(package["name"], "scratch-mcp-runtime-sidecar")
 
     def test_setup_rejects_runtime_child_symlinks_that_escape_runtime_root(self) -> None:
         for child_name in ("sidecar.js", "package.json", "package-lock.json", "node_modules"):
