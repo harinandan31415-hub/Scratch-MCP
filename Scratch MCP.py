@@ -687,14 +687,45 @@ def _create_project_backup(
     backup_dir = ensure_file_path(str(backup_dir))
     safe_label = re.sub(r"[^A-Za-z0-9_-]", "", label or "")[:32]
     with _project_sync_lock(source):
-        if not source.is_file():
-            raise FileNotFoundError(f"Project file not found: {source}")
-        backup_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         label_part = f".{safe_label}" if safe_label else ""
+
+        def _stream_sha256(stream: Any) -> str:
+            digest = hashlib.sha256()
+            stream.seek(0)
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+            stream.seek(0)
+            return digest.hexdigest()
+
         for _ in range(8):
             token = uuid.uuid4().hex
             backup = backup_dir / f"{source.stem}.{stamp}.{token}{label_part}{source.suffix}"
+            if _open_authorized_file is not None and _exclusive_output_file is not None:
+                try:
+                    with _open_authorized_file(source) as original:
+                        source_before = _stream_sha256(original)
+                        source_mode = os.fstat(original.fileno()).st_mode
+                        with _exclusive_output_file(backup, create_parents=True) as destination:
+                            original.seek(0)
+                            shutil.copyfileobj(original, destination, 1024 * 1024)
+                            if hasattr(os, "fchmod"):
+                                os.fchmod(destination.fileno(), stat_lib.S_IMODE(source_mode))
+                            source_after = _stream_sha256(original)
+                            backup_hash = _stream_sha256(destination)
+                            if source_before != source_after or source_after != backup_hash:
+                                raise IOError(f"Backup integrity verification failed for '{source}'.")
+                    return backup
+                except FileExistsError:
+                    continue
+
+            # Frozen v4 fallback when the centralized security package is absent.
+            if not source.is_file():
+                raise FileNotFoundError(f"Project file not found: {source}")
+            backup_dir.mkdir(parents=True, exist_ok=True)
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
             try:
                 fd = os.open(str(backup), flags, 0o600)
