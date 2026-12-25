@@ -324,5 +324,36 @@ class WindowsPathSecurityTests(unittest.TestCase):
                     pass
 
 
+    def test_runtime_directory_atomic_output_replaces_final_reparse_swap(self) -> None:
+        original_opener = self._native_component_opener()
+        del original_opener
+        runtime = self.workspace / "runtime"
+        runtime.mkdir()
+        destination = runtime / "sidecar.js"
+        external = self.outside / "sidecar.js"
+        external.write_text("external sentinel", encoding="utf-8")
+        rename = paths._windows_rename_handle
+        swapped = False
+
+        def swap_before_rename(file_handle, parent_handle, destination_name, *, replace_if_exists):
+            nonlocal swapped
+            if destination_name == "sidecar.js" and not swapped:
+                self._create_file_symlink(destination, external)
+                swapped = True
+            return rename(
+                file_handle, parent_handle, destination_name,
+                replace_if_exists=replace_if_exists,
+            )
+
+        with patch.object(paths, "_windows_rename_handle", side_effect=swap_before_rename):
+            with paths.atomic_output_file_in_directory(runtime, "sidecar.js") as stream:
+                stream.write(b"generated sidecar")
+
+        self.assertTrue(swapped)
+        self.assertFalse(destination.is_symlink())
+        self.assertEqual(destination.read_bytes(), b"generated sidecar")
+        self.assertEqual(external.read_text(encoding="utf-8"), "external sentinel")
+
+
 if __name__ == "__main__":
     unittest.main()

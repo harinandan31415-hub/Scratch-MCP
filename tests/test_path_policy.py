@@ -10,6 +10,7 @@ from pathlib import Path
 from scratch_mcp.security import PathPolicy, PathPolicyError
 from scratch_mcp.security.paths import (
     atomic_output_file,
+    atomic_output_file_in_directory,
     descriptor_relative_io_available,
     exclusive_output_file,
     native_windows_handle_io_available,
@@ -243,6 +244,65 @@ class PathPolicyTests(unittest.TestCase):
                 with exclusive_output_file(destination) as stream:
                     stream.write(b"replacement")
         self.assertEqual(destination.read_bytes(), b"existing")
+
+
+    def test_atomic_output_in_host_directory_replaces_child_symlink_without_following_target(self) -> None:
+        runtime = self.base / "runtime"
+        runtime.mkdir()
+        destination = runtime / "sidecar.js"
+        external = self.outside / "sidecar.js"
+        external.write_text("external sentinel", encoding="utf-8")
+        try:
+            destination.symlink_to(external)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"File symlink creation is unavailable: {exc}")
+
+        with patch.dict(
+            os.environ,
+            {"SCRATCH_MCP_PATH_MODE": "strict", "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace)},
+            clear=False,
+        ):
+            with atomic_output_file_in_directory(runtime, "sidecar.js") as stream:
+                stream.write(b"generated sidecar")
+
+        self.assertFalse(destination.is_symlink())
+        self.assertEqual(destination.read_bytes(), b"generated sidecar")
+        self.assertEqual(external.read_text(encoding="utf-8"), "external sentinel")
+
+    def test_atomic_output_in_directory_rejects_path_bearing_child_names(self) -> None:
+        for name in ("", ".", "..", "../escape", "subdir/file", "subdir\\\\file", "C:escape"):
+            with self.subTest(name=repr(name)), self.assertRaises(PathPolicyError):
+                with atomic_output_file_in_directory(self.workspace, name) as stream:
+                    stream.write(b"not created")
+
+    @unittest.skipUnless(
+        descriptor_relative_io_available(),
+        "Descriptor-relative no-follow I/O is unavailable on this platform",
+    )
+    def test_atomic_output_in_directory_replaces_symlink_swapped_before_relative_rename(self) -> None:
+        runtime = self.base / "runtime"
+        runtime.mkdir()
+        destination = runtime / "package.json"
+        external = self.outside / "package.json"
+        external.write_text("external sentinel", encoding="utf-8")
+        original_rename = os.rename
+        swapped = False
+
+        def racing_rename(source, target, *args, **kwargs):
+            nonlocal swapped
+            if target == "package.json" and kwargs.get("dst_dir_fd") is not None and not swapped:
+                destination.symlink_to(external)
+                swapped = True
+            return original_rename(source, target, *args, **kwargs)
+
+        with patch("scratch_mcp.security.paths.os.rename", side_effect=racing_rename):
+            with atomic_output_file_in_directory(runtime, "package.json") as stream:
+                stream.write(b'{"safe": true}')
+
+        self.assertTrue(swapped)
+        self.assertFalse(destination.is_symlink())
+        self.assertEqual(destination.read_text(encoding="utf-8"), '{"safe": true}')
+        self.assertEqual(external.read_text(encoding="utf-8"), "external sentinel")
 
 
 if __name__ == "__main__":

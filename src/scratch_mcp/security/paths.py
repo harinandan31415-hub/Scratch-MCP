@@ -766,6 +766,165 @@ def atomic_output_file(
         raise
 
 
+def _validate_child_filename(filename: str | os.PathLike[str]) -> str:
+    try:
+        name = os.fspath(filename)
+    except TypeError as exc:
+        raise PathPolicyError("Runtime child name must be a string.") from exc
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or any(char in name for char in ("\\x00", "/", "\\", ":"))
+    ):
+        raise PathPolicyError(f"Expected one safe runtime child filename, got {filename!r}.")
+    if os.name == "nt":
+        _windows_validate_component(name)
+    return name
+
+
+@contextlib.contextmanager
+def atomic_output_file_in_directory(
+    directory: str | os.PathLike[str],
+    filename: str | os.PathLike[str],
+    *,
+    mode: int = 0o600,
+):
+    """Atomically replace one fixed child of a host-managed directory.
+
+    The caller is responsible for selecting and authorizing the directory.
+    The child name must be a single filename component. POSIX and native
+    Windows implementations anchor temporary creation and replacement to an
+    opened directory handle, so a raced final symlink is replaced as a
+    directory entry rather than followed. Platforms without either native
+    backend use a best-effort pathname fallback; strict mode fails closed.
+    """
+    name = _validate_child_filename(filename)
+    root = pathlib.Path(directory).expanduser()
+    if not root.is_absolute():
+        root = pathlib.Path(os.path.abspath(root))
+
+    if descriptor_relative_io_available():
+        parent_fd = _open_directory_fd(root)
+        temporary_name = f".{name}.{secrets.token_hex(16)}.tmp"
+        flags = (
+            os.O_RDWR
+            | os.O_CREAT
+            | os.O_EXCL
+            | os.O_NOFOLLOW
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        file_fd = -1
+        stream = None
+        try:
+            file_fd = os.open(temporary_name, flags, mode, dir_fd=parent_fd)
+            stream = os.fdopen(file_fd, "w+b")
+            file_fd = -1
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            stream = None
+            os.rename(
+                temporary_name,
+                name,
+                src_dir_fd=parent_fd,
+                dst_dir_fd=parent_fd,
+            )
+            os.fsync(parent_fd)
+        except Exception:
+            if stream is not None:
+                stream.close()
+            if file_fd >= 0:
+                os.close(file_fd)
+            try:
+                os.unlink(temporary_name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+            raise
+        finally:
+            os.close(parent_fd)
+        return
+
+    if os.name == "nt":
+        if native_windows_handle_io_available():
+            parent_handle = _windows_open_directory_handle(
+                root, writable=True
+            )
+            temporary_name = f".{name}.{secrets.token_hex(16)}.tmp"
+            temporary_handle = None
+            stream = None
+            try:
+                temporary_handle = _windows_open_relative_component(
+                    parent_handle,
+                    temporary_name,
+                    directory=False,
+                    create=True,
+                    writable=True,
+                )
+                stream = _windows_handle_to_stream(temporary_handle, "w+b")
+                temporary_handle = None
+                yield stream
+                stream.flush()
+                os.fsync(stream.fileno())
+                _windows_rename_handle(
+                    _windows_stream_handle(stream),
+                    parent_handle,
+                    name,
+                    replace_if_exists=True,
+                )
+            except Exception:
+                if stream is not None:
+                    try:
+                        _windows_mark_handle_for_delete(_windows_stream_handle(stream))
+                    except OSError:
+                        pass
+                elif temporary_handle is not None:
+                    try:
+                        _windows_mark_handle_for_delete(temporary_handle)
+                    except OSError:
+                        pass
+                raise
+            finally:
+                if stream is not None:
+                    stream.close()
+                if temporary_handle is not None:
+                    _windows_close_handle(temporary_handle)
+                _windows_close_handle(parent_handle)
+            return
+        if _mode() == "strict":
+            raise PathPolicyError(
+                "Strict mode on Windows requires native handle-relative runtime output."
+            )
+
+    if _mode() == "strict":
+        raise PathPolicyError(
+            "Strict mode requires descriptor-relative or native Windows runtime output."
+        )
+
+    # Best-effort fallback for platforms without either native backend.
+    try:
+        resolved_root = root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise PathPolicyError(f"Cannot resolve runtime directory {root}: {exc}") from exc
+    if not resolved_root.is_dir():
+        raise PathPolicyError(f"Runtime output root is not a directory: {resolved_root}")
+    destination = resolved_root / name
+    fd, temporary_path = tempfile.mkstemp(
+        prefix=f".{name}.", suffix=".tmp", dir=str(resolved_root)
+    )
+    temporary = pathlib.Path(temporary_path)
+    try:
+        with os.fdopen(fd, "w+b") as stream:
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 @contextlib.contextmanager
 def exclusive_output_file(
     candidate: str | os.PathLike[str],

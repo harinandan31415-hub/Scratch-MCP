@@ -458,6 +458,7 @@ try:
     from scratch_mcp.security.paths import (
         PathPolicyError as _PathPolicyError,
         atomic_output_file as _atomic_output_file,
+        atomic_output_file_in_directory as _atomic_output_file_in_directory,
         exclusive_output_file as _exclusive_output_file,
         open_authorized_file as _open_authorized_file,
         path_policy_status as _path_policy_status,
@@ -480,6 +481,7 @@ except ImportError as _security_exc:
     _validate_archive_infos = None
     _PathPolicyError = PermissionError
     _atomic_output_file = None
+    _atomic_output_file_in_directory = None
     _exclusive_output_file = None
     _open_authorized_file = None
     _path_policy_status = None
@@ -780,6 +782,22 @@ def _atomic_output_stream(path: str | os.PathLike[str]):
         if _atomic_output_file is not None
         else _legacy_atomic_output_file(pathlib.Path(path))
     )
+    with output_context as stream:
+        yield stream
+
+
+@contextlib.contextmanager
+def _atomic_runtime_child_stream(directory: str | os.PathLike[str], filename: str):
+    """Publish a fixed host-managed runtime child through a directory anchor."""
+    if _atomic_output_file_in_directory is not None:
+        output_context = _atomic_output_file_in_directory(directory, filename)
+    else:
+        mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
+        if mode == "strict":
+            raise RuntimeError(
+                "Strict mode requires the Scratch MCP v5 runtime-directory output helper."
+            )
+        output_context = _legacy_atomic_output_file(pathlib.Path(directory) / filename)
     with output_context as stream:
         yield stream
 
@@ -3954,7 +3972,8 @@ class NodeSidecarClient:
         package_json = self._runtime_child_path("package.json")
         lock_path = self._runtime_child_path("package-lock.json")
         _node_modules_path = self._runtime_child_path("node_modules")
-        sidecar_path.write_text(_NODE_SIDECAR_JS, encoding="utf-8")
+        with _atomic_runtime_child_stream(self.runtime_dir, "sidecar.js") as sidecar_stream:
+            sidecar_stream.write(_NODE_SIDECAR_JS.encode("utf-8"))
         version_env = {
             "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
             "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_VERSION",
@@ -3993,7 +4012,9 @@ class NodeSidecarClient:
             "version": SERVER_VERSION,
             "dependencies": deps,
         }
-        package_json.write_text(json.dumps(pkg, indent=2) + chr(10), encoding="utf-8")
+        package_bytes = (json.dumps(pkg, indent=2) + chr(10)).encode("utf-8")
+        with _atomic_runtime_child_stream(self.runtime_dir, "package.json") as package_stream:
+            package_stream.write(package_bytes)
 
         result: dict[str, Any] = {
             "runtime_dir": str(self.runtime_dir),
