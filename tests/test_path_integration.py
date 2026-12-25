@@ -775,4 +775,7 @@ if __name__ == "__main__":
                 [target["name"] for target in imported["targets"]],
                 ["Stage"],
             )
-\n\nif __name__ == "__main__":\n    unittest.main()\n
+
+
+if __name__ == "__main__":
+    unittest.main()
