@@ -338,6 +338,106 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     LEGACY._impl_project_notes(str(project_path), "get", key="secret")
 
+    def test_project_fingerprint_uses_authorized_handle_after_symlink_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            project_path.write_bytes(b"authorized project bytes")
+            external = outside / "secret-project.sb3"
+            external.write_bytes(b"external project bytes")
+
+            original_open = LEGACY._open_authorized_file
+            original_path_open = Path.open
+            swapped = False
+
+            def replace_project_with_external_symlink() -> None:
+                nonlocal swapped
+                if swapped:
+                    return
+                project_path.unlink()
+                try:
+                    project_path.symlink_to(external)
+                except (OSError, NotImplementedError) as exc:
+                    self.skipTest(f"File symlinks are unavailable: {exc}")
+                swapped = True
+
+            def racing_authorized_open(candidate):
+                if Path(candidate) == project_path:
+                    replace_project_with_external_symlink()
+                return original_open(candidate)
+
+            def racing_path_open(candidate, *args, **kwargs):
+                if candidate == project_path:
+                    replace_project_with_external_symlink()
+                return original_path_open(candidate, *args, **kwargs)
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY, "_open_authorized_file", side_effect=racing_authorized_open
+            ), patch.object(Path, "open", new=racing_path_open):
+                with self.assertRaises(PermissionError):
+                    LEGACY._project_fingerprint(str(project_path))
+
+            self.assertTrue(swapped)
+            self.assertEqual(external.read_bytes(), b"external project bytes")
+
+    def test_cached_project_reader_uses_authorized_handle_after_symlink_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            external = outside / "external-project.sb3"
+            self._write_minimal_project(project_path)
+            self._write_minimal_project(external)
+
+            original_open = LEGACY._open_authorized_file
+            original_zipfile = LEGACY.zipfile.ZipFile
+            swapped = False
+
+            def replace_project_with_external_symlink() -> None:
+                nonlocal swapped
+                if swapped:
+                    return
+                project_path.unlink()
+                try:
+                    project_path.symlink_to(external)
+                except (OSError, NotImplementedError) as exc:
+                    self.skipTest(f"File symlinks are unavailable: {exc}")
+                swapped = True
+
+            def racing_authorized_open(candidate):
+                if Path(candidate) == project_path:
+                    replace_project_with_external_symlink()
+                return original_open(candidate)
+
+            def racing_zipfile(candidate, *args, **kwargs):
+                if isinstance(candidate, (str, os.PathLike)) and Path(candidate) == project_path:
+                    replace_project_with_external_symlink()
+                return original_zipfile(candidate, *args, **kwargs)
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY, "_open_authorized_file", side_effect=racing_authorized_open
+            ), patch.object(LEGACY.zipfile, "ZipFile", new=racing_zipfile):
+                with self.assertRaises(PermissionError):
+                    LEGACY._load_project_json_cached(str(project_path))
+
+            self.assertTrue(swapped)
+            self.assertTrue(external.is_file())
+
     def test_strict_workspace_rejects_backup_directory_symlink_escape(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
