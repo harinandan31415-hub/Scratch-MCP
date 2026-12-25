@@ -168,10 +168,51 @@ is read from the server process environment, not an MCP tool argument.
 `vm_setup_sidecar` reports the selected policy in its result. Lockfile
 generation always uses `--ignore-scripts`. With scripts disabled, packages
 that require an install-time build or download hook may remain incomplete.
-When the host opts in, lifecycle scripts run with the server's OS identity;
-staging and directory-handle publication do not sandbox them from other paths
-writable by that identity. Use an OS-restricted identity or sandbox where
-lifecycle scripts must be enabled.
+When the host opts in without
+`SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX=bubblewrap`, lifecycle scripts still run
+with the server's OS identity; staging and directory-handle publication do not
+sandbox them from other paths writable by that identity.
+
+On Linux, the host may additionally set
+`SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX=bubblewrap`. Both this setting and the
+existing `SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS=1` opt-in are required.
+In this mode, `npm ci` still runs on the host but always receives
+`--ignore-scripts`; registry downloads and package extraction happen before
+third-party hooks are executed. After staging is complete, Scratch MCP invokes
+`npm rebuild --offline --no-audit --no-fund` inside bubblewrap. npm documents
+the rebuild hook sequence as `preinstall`, `install`, `postinstall`, and
+`prepare`; this is not identical to the full `npm ci` lifecycle event
+sequence, so packages that depend on other `ci`-specific lifecycle phases
+may behave differently.
+
+The bubblewrap process gets a fresh mount root; read-only system/toolchain
+directories and a small selected read-only `/etc` view; a retained-directory-
+descriptor bind of the private staging directory at `/work`; fresh tmpfs
+mounts for temporary, home, runtime, and other host locations; a cleared
+environment with only a fixed PATH and temporary HOME/cache; and unshared
+user, PID, IPC, network, UTS, and other namespaces supported by bubblewrap's
+`--unshare-all`. It starts a new terminal session, dies with its parent, and
+drops all capabilities before executing the rebuild command. The staging tree
+is the only writable host-backed filesystem tree exposed to lifecycle code.
+
+Sandbox mode fails closed unless Linux, bubblewrap, `/proc/self/fd`, a retained
+POSIX staging-directory descriptor, and Node/npm executables under the
+read-only system roots are available. In particular, Node installations under
+an NVM directory in the user's home are not accepted by this initial backend.
+No host home directory, host network namespace, host environment, or host
+process namespace is exposed by the configured mounts/namespaces.
+
+This does not create a separate host OS account, install a seccomp filter, or
+isolate the shared kernel; it is not a VM and does not protect against kernel
+or bubblewrap vulnerabilities. Build hooks that fetch external downloads
+(such as browser binary installers) may fail because network access is
+unavailable. Windows AppContainer isolation has not been implemented: the
+existing Windows host opt-in remains same-identity and unsandboxed. Restricted
+tokens can reduce privileges but are not a network boundary; Job Objects add
+process-tree/resource management but do not isolate files or network. CI tests
+validate command construction and orchestration with a mocked launcher; they
+do not yet execute real bubblewrap namespaces or prove dependency/runtime
+compatibility.
 
 
 ## Extension URL and screenshot network policy
@@ -210,7 +251,7 @@ conformance remain unverified.
 Run `python tools/build_single_file.py` from the repository root to generate
 `dist/Scratch MCP.py` and its `dist/Scratch MCP.manifest.json` manifest.
 The generated file embeds the modular `scratch_mcp` package initializer and
-all three security modules (`archives`, `paths`, and `urls`) as source text,
+all four security modules (`archives`, `paths`, `process`, and `urls`) as source text,
 loaded through a restricted in-process Python import finder. It uses only the
 Python standard library for this embedding mechanism.
 

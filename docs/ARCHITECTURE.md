@@ -49,6 +49,7 @@ A generated single-file distribution is optional. It may be retained for a concr
 - Central path policy and capability authorization.
 - Archive validation and resource budgets.
 - Network policy, extension trust, process isolation, and cancellation/timeouts. The screenshot adapter uses host-resolved public IP pins, original-host TLS verification, exact URL/GET routing, redirect rejection, service-worker/WebSocket blocking, and dedicated-worker bootstrap guards. SharedWorker is blocked and persistent Node VM remote extensions fail closed. These controls are screenshot-scoped, not application-wide egress isolation.
+- The optional `security/process.py` backend builds a Linux bubblewrap boundary for explicitly opted-in npm rebuild hooks. It separates networked script-free dependency acquisition from offline lifecycle execution and limits the latter to a descriptor-backed writable staging tree plus read-only system paths. It is not a VM or a separate host identity; no seccomp policy is currently installed, the kernel is shared, and Windows AppContainer support remains future work.
 - Per-project locks, atomic writes, backups, transaction ownership, audit logs, and recovery.
 
 ## Suggested package layout
