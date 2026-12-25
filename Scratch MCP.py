@@ -3777,10 +3777,26 @@ class NodeSidecarClient:
         self._lock = threading.Lock()
         self._req_id = 0
 
+    def _runtime_child_path(self, name: str) -> pathlib.Path:
+        """Resolve a fixed sidecar child and refuse symlink escapes from its root."""
+        root = self.runtime_dir.expanduser().resolve()
+        candidate = root / name
+        try:
+            resolved = candidate.resolve(strict=False)
+            resolved.relative_to(root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise PermissionError(
+                f"Runtime sidecar path '{candidate}' escapes or cannot be resolved "
+                f"inside '{root}'."
+            ) from exc
+        return resolved
+
     def is_ready(self) -> bool:
+        sidecar_path = self._runtime_child_path("sidecar.js")
+        node_modules_path = self._runtime_child_path("node_modules")
         return (
-            (self.runtime_dir / "sidecar.js").is_file()
-            and (self.runtime_dir / "node_modules").is_dir()
+            sidecar_path.is_file()
+            and node_modules_path.is_dir()
             and shutil.which("node") is not None
         )
 
@@ -3789,7 +3805,12 @@ class NodeSidecarClient:
         # arguments are authorized by vm_setup_sidecar before reaching this method.
         self.runtime_dir = self.runtime_dir.expanduser().resolve()
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
-        sidecar_path = self.runtime_dir / "sidecar.js"
+        # Authorize each generated/consumed child, not just the runtime root:
+        # a pre-existing symlink must not redirect writes or npm into another tree.
+        sidecar_path = self._runtime_child_path("sidecar.js")
+        package_json = self._runtime_child_path("package.json")
+        lock_path = self._runtime_child_path("package-lock.json")
+        _node_modules_path = self._runtime_child_path("node_modules")
         sidecar_path.write_text(_NODE_SIDECAR_JS, encoding="utf-8")
         version_env = {
             "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
@@ -3829,9 +3850,7 @@ class NodeSidecarClient:
             "version": SERVER_VERSION,
             "dependencies": deps,
         }
-        package_json = self.runtime_dir / "package.json"
         package_json.write_text(json.dumps(pkg, indent=2) + chr(10), encoding="utf-8")
-        lock_path = self.runtime_dir / "package-lock.json"
 
         result: dict[str, Any] = {
             "runtime_dir": str(self.runtime_dir),
@@ -3922,8 +3941,9 @@ class NodeSidecarClient:
         node = shutil.which("node")
         if not node:
             raise RuntimeError("Node.js not found on PATH. Use engine='builtin' or install Node.js 20+.")
-        sidecar = self.runtime_dir / "sidecar.js"
-        if not sidecar.is_file() or not (self.runtime_dir / "node_modules").is_dir():
+        sidecar = self._runtime_child_path("sidecar.js")
+        node_modules_path = self._runtime_child_path("node_modules")
+        if not sidecar.is_file() or not node_modules_path.is_dir():
             raise RuntimeError(f"Sidecar dependencies are not installed at {self.runtime_dir}. Call vm_setup_sidecar(install=True) first.")
         self._stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
         self._stdout_lines = queue.Queue()

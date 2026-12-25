@@ -18,7 +18,7 @@ Scratch MCP processes untrusted project files and may invoke third-party runtime
 - Reject device files, pipes, sockets, unexpected directories, and dangerous path forms when a regular file is expected.
 - Use atomic temporary files in the destination directory; validate destination policy before creating directories.
 - Avoid accidental overwrite; require a deliberate overwrite policy.
-- Protect runtime/package directories from project-controlled writes.
+- Protect runtime/package directories from project-controlled writes. Resolve and contain-check sidecar.js, package.json, package-lock.json, and node_modules beneath the configured runtime root before setup or process launch; reject child symlink escapes.
 - Re-check authorization immediately before commit.
 
 ## Archive and parser limits

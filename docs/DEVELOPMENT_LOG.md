@@ -28,3 +28,10 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Test-only commit c24e932 ran in GitHub Actions (51620946346) and failed exactly the two new symlink tests, reproducing both escapes.
 - Fix commit 6973097 passed push run 51621116004 and PR-synchronize run 51621122851. The workflow completed 87 unit tests, the v4 CLI/contract checks, legacy self-test, deterministic bundle build, and generated bundle self-test.
 - The broader path audit remains in progress; runtime-sidecar, import/export, temporary, and other derived-path boundaries still require review.
+
+## 2026-12-25 — Runtime-sidecar path containment
+
+- Added test-first cases for symlink escapes at sidecar.js, package.json, package-lock.json, and node_modules beneath a configured runtime directory.
+- Added a sidecar child-path resolver that canonicalizes fixed runtime children and rejects resolved paths outside the runtime root.
+- Apply the resolver before generating sidecar/package files, checking lockfile/dependency paths, determining readiness, or launching Node.
+- CI validation is pending for this change; the wider filesystem audit remains open.
