@@ -149,11 +149,16 @@ when generated archives are written.
 
 ## Node sidecar process and dependency policy
 
-Sidecar installs require exact semantic-version pins through the existing
-`SCRATCH_MCP_*_VERSION` environment variables. When no lockfile exists, setup
-generates one from those exact pins without running install scripts, then runs
-`npm ci`; subsequent installs use the lockfile. Unpinned `latest` installs
-are refused when `install=true`.
+Sidecar installs require exact semantic-version pins for registry packages
+through the existing `SCRATCH_MCP_*_VERSION` environment variables. The
+official PenguinMod VM fork is pinned separately with
+`SCRATCH_MCP_PENGUINMOD_VM_GIT_REF`, which must be a full 40-character Git
+commit SHA. Its source package identifies itself as `scratch-vm`; Scratch MCP
+installs it under the `penguinmod-vm` dependency key so the upstream Scratch
+VM and PenguinMod fork can be resolved side by side. When no lockfile exists,
+setup generates one from those exact pins without running install scripts, then
+runs `npm ci`; subsequent installs use the lockfile. Unpinned `latest`
+installs are refused when `install=true`.
 
 The persistent Node bridge has a bounded response timeout, validates response
 IDs, drains stdout on a dedicated reader thread, redirects stderr to a bounded-
@@ -189,7 +194,11 @@ The bubblewrap process gets a fresh mount root; read-only system/toolchain
 directories and a small selected read-only `/etc` view; a retained-directory-
 descriptor bind of the private staging directory at `/work`; fresh tmpfs
 mounts for temporary, home, runtime, and other host locations; a cleared
-environment with only a fixed PATH and temporary HOME/cache. It requires
+environment with only a fixed PATH and temporary HOME/cache. It sets
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` so the Playwright package hook does not
+attempt to fetch browser binaries through the network-disabled namespace.
+This installs Playwright's Node package only; browser binaries remain a
+separate host-managed prerequisite for screenshot rendering. It requires
 `--unshare-user`, `--unshare-ipc`, `--unshare-pid`, `--unshare-net`,
 and `--unshare-uts` explicitly; `--unshare-cgroup-try` is best-effort.
 It also uses `--disable-userns` to prevent nested user namespaces. It starts a
@@ -206,9 +215,9 @@ process namespace is exposed by the configured mounts/namespaces.
 
 This does not create a separate host OS account, install a seccomp filter, or
 isolate the shared kernel; it is not a VM and does not protect against kernel
-or bubblewrap vulnerabilities. Build hooks that fetch external downloads
-(such as browser binary installers) may fail because network access is
-unavailable. Windows AppContainer isolation has not been implemented: the
+or bubblewrap vulnerabilities. Other build hooks that require external
+downloads may fail because network access is unavailable. Windows AppContainer
+isolation has not been implemented: the
 existing Windows host opt-in remains same-identity and unsandboxed. Restricted
 tokens can reduce privileges but are not a network boundary; Job Objects add
 process-tree/resource management but do not isolate files or network. CI installs bubblewrap, Node.js, and npm. It executes a live smoke test against
