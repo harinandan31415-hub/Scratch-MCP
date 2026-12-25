@@ -1205,7 +1205,7 @@ def remove_tree_in_directory(
 
 @contextlib.contextmanager
 def atomic_output_file_in_directory(
-    directory: str | os.PathLike[str],
+    directory: str | os.PathLike[str] | DirectoryAnchor,
     filename: str | os.PathLike[str],
     *,
     mode: int = 0o600,
@@ -1220,12 +1220,24 @@ def atomic_output_file_in_directory(
     backend use a best-effort pathname fallback; strict mode fails closed.
     """
     name = _validate_child_filename(filename)
-    root = pathlib.Path(directory).expanduser()
-    if not root.is_absolute():
-        root = pathlib.Path(os.path.abspath(root))
+    borrowed_anchor = directory if isinstance(directory, DirectoryAnchor) else None
+    if borrowed_anchor is not None:
+        if borrowed_anchor.closed:
+            raise PathPolicyError("The supplied runtime directory anchor is closed.")
+        root = borrowed_anchor.path
+    else:
+        root = pathlib.Path(directory).expanduser()
+        if not root.is_absolute():
+            root = pathlib.Path(os.path.abspath(root))
 
     if descriptor_relative_io_available():
-        parent_fd = _open_directory_fd(root)
+        owns_parent = borrowed_anchor is None
+        if borrowed_anchor is not None:
+            if borrowed_anchor.descriptor is None:
+                raise PathPolicyError("The supplied runtime directory anchor has no POSIX descriptor.")
+            parent_fd = borrowed_anchor.descriptor
+        else:
+            parent_fd = _open_directory_fd(root)
         temporary_name = f".{name}.{secrets.token_hex(16)}.tmp"
         flags = (
             os.O_RDWR
@@ -1318,8 +1330,11 @@ def atomic_output_file_in_directory(
                     stream.close()
                 if temporary_handle is not None:
                     _windows_close_handle(temporary_handle)
-                _windows_close_handle(parent_handle)
+                if owns_parent:
+                    _windows_close_handle(parent_handle)
             return
+        if borrowed_anchor is not None:
+            raise PathPolicyError("A retained Windows runtime directory anchor requires native handle-relative I/O.")
         if _mode() == "strict":
             raise PathPolicyError(
                 "Strict mode on Windows requires native handle-relative runtime output."
