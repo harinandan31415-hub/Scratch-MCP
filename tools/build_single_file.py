@@ -28,6 +28,7 @@ EMBEDDED_MODULE_PATHS: dict[str, tuple[str, bool]] = {
     "scratch_mcp.security.archives": ("src/scratch_mcp/security/archives.py", False),
     "scratch_mcp.security.paths": ("src/scratch_mcp/security/paths.py", False),
     "scratch_mcp.security.urls": ("src/scratch_mcp/security/urls.py", False),
+    "scratch_mcp.security.process": ("src/scratch_mcp/security/process.py", False),
     "scratch_mcp.project_index": ("src/scratch_mcp/project_index.py", False),
     "scratch_mcp.pseudocode": ("src/scratch_mcp/pseudocode.py", False),
     "scratch_mcp.semantic_diff": ("src/scratch_mcp/semantic_diff.py", False),

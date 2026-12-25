@@ -133,6 +133,89 @@ class SidecarSetupTests(unittest.TestCase):
             self.assertEqual(result["npm_lifecycle_scripts_policy"], "host_opt_in")
             ci_command = next(command for command in commands if "ci" in command)
             self.assertNotIn("--ignore-scripts", ci_command)
+    def test_bubblewrap_mode_splits_networked_download_from_offline_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td) / "runtime"
+            client = LEGACY.NodeSidecarClient(str(runtime))
+            commands: list[tuple[list[str], dict[str, object]]] = []
+
+            def fake_run(command, **kwargs):
+                commands.append((list(command), dict(kwargs)))
+                if "--package-lock-only" in command:
+                    (Path(kwargs["cwd"]) / "package-lock.json").write_text(
+                        json.dumps({"lockfileVersion": 3, "packages": {}}),
+                        encoding="utf-8",
+                    )
+                elif "ci" in command:
+                    self.assertIn("--ignore-scripts", command)
+                    installed = Path(kwargs["cwd"]) / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
+                elif command[0] == "/usr/bin/bwrap":
+                    self.assertIn("--unshare-all", command)
+                    self.assertIn("--clearenv", command)
+                    self.assertIn("--offline", command)
+                    self.assertEqual(
+                        kwargs.get("pass_fds"),
+                        tuple(kwargs["pass_fds"]),
+                    )
+                    self.assertTrue(kwargs["pass_fds"])
+                return subprocess.CompletedProcess(command, 0, stdout="ok\\n", stderr="")
+
+            def fake_which(name):
+                return {
+                    "npm": "/usr/bin/npm",
+                    "node": "/usr/bin/node",
+                    "bwrap": "/usr/bin/bwrap",
+                }.get(name)
+
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+                "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "1",
+                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX": "bubblewrap",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.shutil, "which", side_effect=fake_which
+            ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
+                result = client.setup(install=True)
+
+            self.assertTrue(result["npm_lifecycle_scripts_enabled"])
+            self.assertTrue(result["npm_lifecycle_scripts_sandboxed"])
+            self.assertEqual(
+                result["npm_lifecycle_scripts_sandbox_policy"],
+                "linux_bubblewrap_network_isolated",
+            )
+            self.assertEqual(result["npm_lifecycle_scripts_policy"], "host_opt_in")
+            self.assertEqual(len(commands), 3)
+            ci_index = next(i for i, (cmd, _) in enumerate(commands) if "ci" in cmd)
+            sandbox_index = next(i for i, (cmd, _) in enumerate(commands) if cmd[0] == "/usr/bin/bwrap")
+            self.assertLess(ci_index, sandbox_index)
+            self.assertIn("--ignore-scripts", commands[ci_index][0])
+            sandbox_command, sandbox_kwargs = commands[sandbox_index]
+            self.assertEqual(sandbox_command[-4:], ["rebuild", "--offline", "--no-audit", "--no-fund"])
+            self.assertTrue(sandbox_kwargs["pass_fds"])
+
+    def test_bubblewrap_mode_fails_closed_when_launcher_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+                "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "1",
+                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX": "bubblewrap",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.shutil, "which",
+                side_effect=lambda name: "/usr/bin/node" if name == "node" else None,
+            ), patch.object(LEGACY.subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "bubblewrap"):
+                    client.setup(install=True)
+            run.assert_not_called()
+
     def test_npm_lockfile_generation_cannot_follow_runtime_child_symlink_swap(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

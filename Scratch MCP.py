@@ -495,6 +495,10 @@ try:
         require_trusted_extension_url as _require_trusted_extension_url,
         validate_extension_url as _validate_extension_url,
     )
+    from scratch_mcp.security.process import (
+        ProcessSandboxError as _ProcessSandboxError,
+        build_linux_bubblewrap_command as _build_linux_bubblewrap_command,
+    )
     _V5_SECURITY_AVAILABLE = True
     _V5_SECURITY_IMPORT_ERROR = None
 except ImportError as _security_exc:
@@ -527,6 +531,8 @@ except ImportError as _security_exc:
     _ExtensionTrustError = PermissionError
     _configured_trusted_extension_urls = None
     _require_trusted_extension_url = None
+    _ProcessSandboxError = RuntimeError
+    _build_linux_bubblewrap_command = None
 
 
 
@@ -4393,6 +4399,47 @@ class NodeSidecarClient:
         include_packager: bool,
         include_scaffolding: bool,
     ) -> dict[str, Any]:
+        # Lifecycle hooks remain disabled by default. The optional bubblewrap
+        # mode separates network-enabled dependency acquisition from offline
+        # hook execution and fails closed when its Linux prerequisites are absent.
+        allow_npm_lifecycle_scripts = (
+            os.environ.get("SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS", "").strip() == "1"
+        )
+        npm_lifecycle_sandbox_mode = os.environ.get(
+            "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX", ""
+        ).strip().lower()
+        if npm_lifecycle_sandbox_mode not in {"", "bubblewrap"}:
+            raise ValueError(
+                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX must be unset or 'bubblewrap'."
+            )
+        npm_lifecycle_sandbox_enabled = bool(
+            install and allow_npm_lifecycle_scripts
+            and npm_lifecycle_sandbox_mode == "bubblewrap"
+        )
+        bubblewrap_executable = None
+        node_executable = None
+        if npm_lifecycle_sandbox_enabled:
+            if sys.platform != "linux":
+                raise RuntimeError(
+                    "The requested npm lifecycle sandbox is Linux-only; "
+                    "Windows AppContainer support is not implemented."
+                )
+            if _build_linux_bubblewrap_command is None:
+                raise RuntimeError(
+                    "The Linux bubblewrap sandbox requires the complete Scratch MCP security package."
+                )
+            bubblewrap_executable = shutil.which("bwrap")
+            if not bubblewrap_executable:
+                raise RuntimeError(
+                    "The npm lifecycle sandbox was requested, but bubblewrap (bwrap) "
+                    "is not available. Lifecycle scripts were not run."
+                )
+            node_executable = shutil.which("node")
+            if not node_executable:
+                raise RuntimeError(
+                    "The npm lifecycle sandbox requires Node.js on the host PATH."
+                )
+
         # Authorize each generated/consumed child, not just the runtime root:
         # a pre-existing symlink must not redirect writes or npm into another tree.
         sidecar_path = self._runtime_child_path("sidecar.js")
@@ -4443,9 +4490,6 @@ class NodeSidecarClient:
         with _atomic_runtime_child_stream(self.runtime_dir, "package.json", anchor=anchor) as package_stream:
             package_stream.write(package_bytes)
 
-        allow_npm_lifecycle_scripts = (
-            os.environ.get("SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS", "").strip() == "1"
-        )
         result: dict[str, Any] = {
             "runtime_dir": str(self.runtime_dir),
             "sidecar_js": str(sidecar_path),
@@ -4459,6 +4503,16 @@ class NodeSidecarClient:
             "npm_lifecycle_scripts_enabled": bool(install and allow_npm_lifecycle_scripts),
             "npm_lifecycle_scripts_policy": (
                 "host_opt_in" if allow_npm_lifecycle_scripts else "disabled_by_default"
+            ),
+            "npm_lifecycle_scripts_sandboxed": npm_lifecycle_sandbox_enabled,
+            "npm_lifecycle_scripts_sandbox_policy": (
+                "linux_bubblewrap_network_isolated"
+                if npm_lifecycle_sandbox_enabled
+                else "same_identity_unsandboxed"
+                if install and allow_npm_lifecycle_scripts
+                else "configured_but_scripts_disabled"
+                if npm_lifecycle_sandbox_mode == "bubblewrap"
+                else "not_requested"
             ),
         }
         if install:
@@ -4520,6 +4574,30 @@ class NodeSidecarClient:
                         shutil.copyfile(lock_path, staging_path / "package-lock.json")
                     staging_cwd_kwargs = {"cwd": str(staging_path)}
 
+                sandbox_command = None
+                sandbox_pass_fds: tuple[int, ...] = ()
+                if npm_lifecycle_sandbox_enabled:
+                    if (
+                        not anchored_install
+                        or staging_anchor is None
+                        or staging_anchor.descriptor is None
+                    ):
+                        raise RuntimeError(
+                            "Bubblewrap lifecycle execution requires a retained POSIX "
+                            "staging-directory descriptor; no pathname fallback is allowed."
+                        )
+                    try:
+                        sandbox_command, sandbox_pass_fds = _build_linux_bubblewrap_command(
+                            bubblewrap_executable=bubblewrap_executable,
+                            npm_executable=npm,
+                            node_executable=node_executable,
+                            staging_descriptor=staging_anchor.descriptor,
+                        )
+                    except _ProcessSandboxError as exc:
+                        raise RuntimeError(
+                            f"Cannot configure the requested npm lifecycle sandbox: {exc}"
+                        ) from exc
+
                 if not lockfile_present:
                     lock_cmd = [
                         npm, "install", "--package-lock-only", "--ignore-scripts",
@@ -4555,10 +4633,10 @@ class NodeSidecarClient:
                 # directory; it reads the staged lockfile and writes only into
                 # the staged node_modules child.
                 npm_ci_command = [npm, "ci", "--no-audit", "--no-fund"]
-                if not allow_npm_lifecycle_scripts:
-                    # Lifecycle hooks are package-provided code that runs with
-                    # the server's OS identity. Keep them disabled unless the
-                    # host explicitly opts in when launching the server.
+                if not allow_npm_lifecycle_scripts or npm_lifecycle_sandbox_enabled:
+                    # In bubblewrap mode, dependency acquisition remains
+                    # network-enabled but script-free. Hooks run in a separate
+                    # offline namespace after npm ci has unpacked the packages.
                     npm_ci_command.append("--ignore-scripts")
                 proc = subprocess.run(
                     npm_ci_command,
@@ -4572,6 +4650,25 @@ class NodeSidecarClient:
                     raise RuntimeError(
                         "npm ci completed without producing an ordinary node_modules directory."
                     )
+
+                if npm_lifecycle_sandbox_enabled:
+                    assert sandbox_command is not None
+                    lifecycle_proc = subprocess.run(
+                        sandbox_command,
+                        capture_output=True,
+                        text=True,
+                        timeout=900,
+                        close_fds=True,
+                        shell=False,
+                        pass_fds=sandbox_pass_fds,
+                    )
+                    if lifecycle_proc.returncode != 0:
+                        raise RuntimeError(
+                            "npm lifecycle scripts failed inside the Linux bubblewrap sandbox:\\n"
+                            f"{lifecycle_proc.stderr[-1500:]}"
+                        )
+                    # Report the script phase's output as the overall install summary.
+                    proc = lifecycle_proc
 
                 if anchored_install:
                     # Retire the old tree without following a raced child link,
