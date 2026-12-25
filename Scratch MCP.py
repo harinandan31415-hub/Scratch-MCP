@@ -58,6 +58,7 @@ import copy
 import csv
 import datetime
 import difflib
+import fnmatch
 import glob
 import hashlib
 import html as html_lib
@@ -4387,21 +4388,109 @@ def _impl_project_diff(path_a: str, path_b: str, output_format: str = "json") ->
     return json.dumps({"file_a": pathlib.Path(pa).name, "file_b": pathlib.Path(pb).name, "summary": summary, "differences": diffs}, indent=2, ensure_ascii=False)
 
 
+def _validate_project_filename_pattern(pattern: str) -> None:
+    """Keep folder-scan globs within one directory entry name."""
+    if (
+        not isinstance(pattern, str)
+        or not pattern
+        or "\x00" in pattern
+        or pattern in {".", ".."}
+        or "/" in pattern
+        or "\\" in pattern
+        or pathlib.Path(pattern).is_absolute()
+        or pathlib.PureWindowsPath(pattern).is_absolute()
+        or pathlib.PureWindowsPath(pattern).drive
+    ):
+        raise ValueError(
+            "pattern must be a filename-only glob (for example '*.sb3'); "
+            "use recursive=True to include subdirectories."
+        )
+
+
+def _path_is_link_or_junction(path: pathlib.Path) -> bool:
+    """Return true for filesystem redirections without following them."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(is_junction and is_junction())
+    except OSError:
+        return True
+
+
+def _collect_project_files(
+    root: pathlib.Path,
+    pattern: str,
+    recursive: bool,
+) -> dict[str, pathlib.Path]:
+    """Collect regular project files without traversing or returning escapes.
+
+    The scanner deliberately treats the selected folder as a boundary even in
+    legacy/warn modes. Directory symlinks and Windows junctions are never
+    descended; matching file paths are independently authorized before any
+    file-type check or later project read.
+    """
+    _validate_project_filename_pattern(pattern)
+    authorized_root = ensure_file_path(str(root))
+    if not authorized_root.is_dir():
+        raise ValueError(f"Folder not found: {authorized_root}")
+
+    collected: dict[str, pathlib.Path] = {}
+    for current, dirnames, filenames in os.walk(
+        authorized_root, topdown=True, followlinks=False
+    ):
+        current_path = pathlib.Path(current)
+        try:
+            current_authorized = ensure_file_path(str(current_path))
+            current_authorized.relative_to(authorized_root)
+            if not current_authorized.is_dir():
+                dirnames[:] = []
+                continue
+        except (OSError, RuntimeError, ValueError):
+            dirnames[:] = []
+            continue
+
+        if recursive:
+            safe_directories = []
+            for name in sorted(dirnames):
+                candidate_dir = current_path / name
+                if _path_is_link_or_junction(candidate_dir):
+                    continue
+                try:
+                    authorized_dir = ensure_file_path(str(candidate_dir))
+                    authorized_dir.relative_to(authorized_root)
+                    if authorized_dir.is_dir():
+                        safe_directories.append(name)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+            dirnames[:] = safe_directories
+        else:
+            dirnames[:] = []
+
+        for name in sorted(filenames):
+            if not fnmatch.fnmatchcase(name, pattern):
+                continue
+            candidate = current_path / name
+            if _path_is_link_or_junction(candidate):
+                continue
+            try:
+                authorized_file = ensure_file_path(str(candidate))
+                relative = authorized_file.relative_to(authorized_root)
+                if authorized_file.is_file():
+                    collected[str(candidate.relative_to(authorized_root))] = authorized_file
+            except (OSError, RuntimeError, ValueError):
+                continue
+
+    return dict(sorted(collected.items()))
+
+
 def _impl_project_diff_batch(folder_a: str, folder_b: str, pattern: str = "*.sb3", recursive: bool = False) -> dict[str, Any]:
     da, db = ensure_file_path(folder_a), ensure_file_path(folder_b)
     if not da.is_dir() or not db.is_dir():
         raise ValueError("Both folder_a and folder_b must be existing directories.")
 
-    def _collect(root: pathlib.Path) -> dict[str, pathlib.Path]:
-        pat = str(root / "**" / pattern) if recursive else str(root / pattern)
-        out: dict[str, pathlib.Path] = {}
-        for f in sorted(glob.glob(pat, recursive=recursive)):
-            fp = pathlib.Path(f)
-            if fp.is_file():
-                out[str(fp.relative_to(root))] = fp
-        return out
-
-    map_a, map_b = _collect(da), _collect(db)
+    map_a = _collect_project_files(da, pattern, recursive)
+    map_b = _collect_project_files(db, pattern, recursive)
     results = []
     for rel in sorted(set(map_a) | set(map_b)):
         if rel not in map_a:
@@ -4491,8 +4580,7 @@ def _legacy_impl_project_similarity(
     root = ensure_file_path(folder)
     if not root.is_dir():
         raise ValueError(f"Folder not found: {root}")
-    pat = str(root / "**" / pattern) if recursive else str(root / pattern)
-    files = [pathlib.Path(f) for f in sorted(glob.glob(pat, recursive=recursive)) if pathlib.Path(f).is_file()]
+    files = _collect_project_files(root, pattern, recursive)
 
     excl_hashes: set[str] = set()
     excl_texts: list[str] = []
@@ -4511,8 +4599,7 @@ def _legacy_impl_project_similarity(
 
     fps: list[tuple[str, list[tuple[str, int]], set[str]]] = []
     load_errors: dict[str, str] = {}
-    for fp in files:
-        rel = str(fp.relative_to(root))
+    for rel, fp in files.items():
         try:
             raw, _ = ProjectStore.load(str(fp))
             proj = _extract_diff_project(raw)
@@ -4621,12 +4708,7 @@ def _impl_project_similarity(
     root = ensure_file_path(folder)
     if not root.is_dir():
         raise ValueError(f"Folder not found: {root}")
-    pattern_path = str(root / "**" / pattern) if recursive else str(root / pattern)
-    files = [
-        pathlib.Path(file_path)
-        for file_path in sorted(glob.glob(pattern_path, recursive=recursive))
-        if pathlib.Path(file_path).is_file()
-    ]
+    files = _collect_project_files(root, pattern, recursive)
 
     exclusions = _v5_similarity.EMPTY_TEMPLATE_EXCLUSIONS
     if exclude_template:
@@ -4636,8 +4718,7 @@ def _impl_project_similarity(
 
     fingerprints = []
     load_errors: dict[str, str] = {}
-    for file_path in files:
-        relative_name = str(file_path.relative_to(root))
+    for relative_name, file_path in files.items():
         try:
             raw_project, _ = ProjectStore.load(str(file_path))
             extracted_project = _extract_diff_project(raw_project)
