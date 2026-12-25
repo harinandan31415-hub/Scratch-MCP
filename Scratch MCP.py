@@ -89,6 +89,18 @@ from collections import defaultdict
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Callable, Optional
 
+# MCP injects this request context into tool handlers. The context parameter is
+# runtime-only and is excluded from the frozen v4 public tool schema.
+try:
+    from mcp.server.mcpserver import Context as MCPContext  # MCP SDK v2
+except ImportError:
+    try:
+        from mcp.server.fastmcp import Context as MCPContext  # MCP SDK v1
+    except ImportError:
+        class MCPContext:  # type: ignore[no-redef]
+            """Import-time placeholder when the optional MCP SDK is absent."""
+            pass
+
 # ---------------------------------------------------------------------------
 # Logging (ALWAYS stderr so stdio MCP JSON-RPC frames on stdout stay intact)
 # ---------------------------------------------------------------------------
@@ -8482,6 +8494,61 @@ def _invalidate_project_cache(path: str) -> None:
 
 _EDIT_SESSIONS: dict[str, dict[str, Any]] = {}
 _EDIT_SESSIONS_LOCK = threading.RLock()
+_STDIO_OWNER_SCOPE = "stdio:" + uuid.uuid4().hex
+
+
+def _get_authenticated_mcp_access_token() -> Any:
+    """Return the SDK-verified OAuth token for this request, never client metadata."""
+    try:
+        from mcp.server.auth.middleware.auth_context import get_access_token
+    except ImportError:
+        return None
+    try:
+        return get_access_token()
+    except LookupError:
+        return None
+
+
+def _request_owner_scope(ctx: Any, transport: Optional[str] = None) -> str:
+    """Resolve a stable owner from trusted authentication, or this stdio process.
+
+    HTTP headers and MCP _meta are caller-controlled and are never treated as
+    identity. Streamable HTTP transactions require an SDK-verified OAuth token.
+    Stdio has exactly one connection per process, so a random process scope is
+    the appropriate boundary for that transport.
+    """
+    selected_transport = transport
+    if selected_transport is None:
+        selected_transport = "stdio" if getattr(ctx, "headers", None) is None else "streamable-http"
+    if selected_transport == "stdio":
+        return _STDIO_OWNER_SCOPE
+    if selected_transport != "streamable-http":
+        raise ValueError(f"Unsupported MCP transport for transaction ownership: {selected_transport}")
+
+    token = _get_authenticated_mcp_access_token()
+    if token is None:
+        raise PermissionError(
+            "HTTP project transactions require an authenticated OAuth access token; "
+            "caller-supplied client identifiers are not trusted."
+        )
+    claims = getattr(token, "claims", None) or {}
+    issuer = claims.get("iss") if isinstance(claims, dict) else None
+    subject = getattr(token, "subject", None) or (claims.get("sub") if isinstance(claims, dict) else None)
+    resource = getattr(token, "resource", None)
+    client_id = getattr(token, "client_id", None)
+    if not all(isinstance(value, str) and value.strip() for value in (issuer, subject, resource)):
+        raise PermissionError("The authenticated OAuth token must identify its issuer, subject, and resource.")
+    identity = {
+        "issuer": issuer.strip(),
+        "subject": subject.strip(),
+        "resource": resource.strip(),
+        "client_id": client_id.strip() if isinstance(client_id, str) else "",
+    }
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return "oauth:" + digest
+
 _EDIT_SESSION_TTL_SECONDS = 2 * 60 * 60
 _PROJECT_NOTES_LOCK = threading.RLock()
 _PROJECT_NOTES_MAX_ITEMS = 200
@@ -9159,11 +9226,12 @@ def _edit_prune_expired() -> None:
             _EDIT_SESSIONS.pop(key, None)
 
 
-def _edit_get(transaction_id: str) -> dict[str, Any]:
+def _edit_get(transaction_id: str, owner_scope: str = "local") -> dict[str, Any]:
     _edit_prune_expired()
     with _EDIT_SESSIONS_LOCK:
         session = _EDIT_SESSIONS.get(transaction_id)
-        if session is None:
+        if session is None or session.get("owner_scope", "local") != owner_scope:
+            # Do not disclose whether a different authenticated owner has this ID.
             raise ValueError("Unknown or expired transaction_id. Start with project_edit(action='begin').")
         if session.get("cleanup_error") or session.get("finalized"):
             raise RuntimeError(
@@ -9243,6 +9311,7 @@ def _impl_project_edit_impl(
     engine: str = "builtin",
     detail: str = "compact",
     commit: bool = False,
+    owner_scope: str = "local",
 ) -> dict[str, Any]:
     """Transactional edit API: begin, apply many edits, preview, commit, rollback, or one-call plan."""
     action = action.lower()
@@ -9252,23 +9321,23 @@ def _impl_project_edit_impl(
             raise ValueError("action='plan' requires path and a non-empty actions list.")
         if detail not in ("compact", "full"):
             raise ValueError("detail must be compact or full.")
-        begun = _impl_project_edit_impl("begin", path=path)
+        begun = _impl_project_edit_impl("begin", path=path, owner_scope=owner_scope)
         txid = begun["transaction_id"]
         try:
-            applied = _impl_project_edit_impl("apply", transaction_id=txid, actions=actions, detail=detail)
+            applied = _impl_project_edit_impl("apply", transaction_id=txid, actions=actions, detail=detail, owner_scope=owner_scope)
             if applied.get("status") != "staged":
-                _impl_project_edit_impl("rollback", transaction_id=txid)
+                _impl_project_edit_impl("rollback", transaction_id=txid, owner_scope=owner_scope)
                 return {"status": "plan_failed", "transaction_id": txid, "apply": applied}
-            preview = _impl_project_edit_impl("preview", transaction_id=txid)
+            preview = _impl_project_edit_impl("preview", transaction_id=txid, owner_scope=owner_scope)
             if commit:
-                committed = _impl_project_edit_impl("commit", transaction_id=txid, allow_invalid=allow_invalid, tests=tests, engine=engine)
+                committed = _impl_project_edit_impl("commit", transaction_id=txid, allow_invalid=allow_invalid, tests=tests, engine=engine, owner_scope=owner_scope)
                 return {"status": "committed", "transaction_id": txid, "apply": applied, "preview": preview, "commit": committed}
             return {"status": "ready_to_commit", "transaction_id": txid, "apply": applied, "preview": preview, "note": "Review the preview, then call project_edit(action='commit', transaction_id=...) or rollback."}
         except Exception:
             with _EDIT_SESSIONS_LOCK:
                 still_open = txid in _EDIT_SESSIONS
             if still_open:
-                _impl_project_edit_impl("rollback", transaction_id=txid)
+                _impl_project_edit_impl("rollback", transaction_id=txid, owner_scope=owner_scope)
             raise
     if action == "begin":
         if not path:
@@ -9306,7 +9375,7 @@ def _impl_project_edit_impl(
                 "transaction_id": txid, "original_path": str(source.resolve()), "staged_path": str(staged),
                 "work_dir": work_dir, "work_dir_anchor": work_dir_anchor,
                 "base_fingerprint": base_fingerprint,
-                "created": time.time(), "updated": time.time(), "applied": [], "lock": threading.RLock(),
+                "created": time.time(), "updated": time.time(), "applied": [], "owner_scope": owner_scope, "lock": threading.RLock(),
             }
             with _EDIT_SESSIONS_LOCK:
                 if txid in _EDIT_SESSIONS:
@@ -9339,7 +9408,7 @@ def _impl_project_edit_impl(
 
     if not transaction_id:
         raise ValueError("transaction_id is required for this action.")
-    session = _edit_get(transaction_id)
+    session = _edit_get(transaction_id, owner_scope=owner_scope)
     staged_path = session["staged_path"]
     original_path = session["original_path"]
     if action == "apply":
@@ -9449,16 +9518,19 @@ def _impl_project_edit(
     engine: str = "builtin",
     detail: str = "compact",
     commit: bool = False,
+    owner_scope: str = "local",
 ) -> dict[str, Any]:
-    """Serialize operations on the same transaction while allowing other transactions to proceed."""
+    """Serialize operations on the same transaction while enforcing owner scope."""
     if str(action).lower() != "begin" and transaction_id:
         with _EDIT_SESSIONS_LOCK:
             current = _EDIT_SESSIONS.get(transaction_id)
+            if current is not None and current.get("owner_scope", "local") != owner_scope:
+                raise ValueError("Unknown or expired transaction_id. Start with project_edit(action='begin').")
             tx_lock = current.get("lock") if current else None
         if tx_lock is not None:
             with tx_lock:
-                return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit)
-    return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit)
+                return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit, owner_scope)
+    return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit, owner_scope)
 
 
 # ---------------------------------------------------------------------------
@@ -9763,7 +9835,7 @@ def _create_mcp_server() -> tuple[Any, str]:
             ) from exc
 
 
-def build_server() -> Any:
+def build_server(transport: str = "stdio") -> Any:
     mcp, sdk_mode = _create_mcp_server()
     LOG.info("Initialized %s v%s using %s", SERVER_NAME, SERVER_VERSION, sdk_mode)
 
@@ -10491,9 +10563,12 @@ def build_server() -> Any:
         engine: str = "builtin",
         detail: str = "compact",
         commit: bool = False,
+        *,
+        ctx: MCPContext,
     ) -> dict[str, Any]:
         """Transactional multi-edit: plan performs begin+atomic apply+preview in one call; then commit or rollback. commit=true on plan saves after validation/tests."""
-        return _impl_project_edit(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit)
+        owner_scope = _request_owner_scope(ctx, transport=transport)
+        return _impl_project_edit(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit, owner_scope)
 
     @mcp.resource("scratch://guide/ai-workflow")
     def ai_workflow_guide() -> str:
@@ -10662,7 +10737,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(uri)
         return 0
 
-    mcp = build_server()
+    mcp = build_server(transport="streamable-http" if args.http else "stdio")
     try:
         if args.http:
             mcp.run(transport="streamable-http")
