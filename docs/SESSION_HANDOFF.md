@@ -10,11 +10,13 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next. Latest code/test commit: 62d1cd85901216d139f9cf454ddb183b1510c72c809259ee5007b40d18cd623c (npm install staging and handle-relative node_modules publication, with test correction); implementation commit: 2d198b8772e86200437cbf5531aae44398bb5579118c541c863664e944c1616b. Test-first commit 6a29d0b reproduced the live node_modules symlink race; earlier test-first commit 7f329bb reproduced the package-lock symlink race. The prior implementation ece42ac isolated missing-lock generation.
+- Current working branch: `v5-next`. Latest implementation commit: `d47477d87556683f6985118af96206d645e5b72d3e6f35dce57d5fad6602ad55` (owner/project-scoped runtime sessions, context-local VM/sidecar proxies, safe session cleanup). Runtime-session implementation and transaction-owner regressions passed CI on both push run [51764873240](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51764873240) and PR run [51764877965](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51764877965). Earlier npm staging/handle-relative publication work remains in the branch history; see DEVELOPMENT_LOG.md.
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
-- Draft PR #2 remains open, unmerged, and targeted at v5-foundation. Keep it in draft; do not merge or mark it ready.
+- Draft PR [#2](https://github.com/harinandan31415-hub/Scratch-MCP/pull/2) remains open, unmerged, and targeted at `v5-foundation`. Keep it in draft; do not merge or mark it ready.
+- Project-edit transactions are bound to verified owner scopes. Runtime VM and Node sidecar state is now keyed by authenticated owner plus canonical project path; pathless VM tools resolve only that owner's active project. `ContextVar`-backed compatibility proxies preserve internal legacy call sites while MCP requests use isolated sessions. Process-level default VM objects remain only as CLI/self-test fallbacks.
+- Runtime-session tests cover owner/project isolation, context-local VM/sidecar proxy resolution, and per-session engine selection. The Ubuntu suite passed 163 tests; the v4 self-tests, deterministic portable bundle and generated-bundle self-test passed; native Windows filesystem CI also passed. These are unit/regression and compatibility results, not proof of matching real Scratch/TurboWarp/PenguinMod runtime semantics. The standalone server still requires a host-provided verified OAuth context for HTTP transaction ownership; requests without verified identity fail closed.
 - Strict-workspace transaction staging and initialization cleanup are covered by regression tests and passed on commit ce2433c.
 - Runtime sidecar child paths are containment-checked beneath the runtime root; commit 28730e0 passed Actions runs 51730670766 (push) and 51730677780 (PR synchronize), with 88 tests and the full v4/bundle gates passing.
 - Custom extension registration requires exact host-owned URL trust configured outside model/tool arguments; commit f860313 passed Actions runs 51731144782 (push) and 51731150865 (PR synchronize), with 92 tests and the full v4/bundle gates passing. Screenshot remote loads additionally require host-resolved public DNS pins and preserve original TLS identity; the persistent Node VM rejects remote HTTP(S) custom-extension loads because it has no equivalent pinned transport.
@@ -68,7 +70,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Remaining engineering concerns
 
-1. Replace process-global runtime state (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE) with client/project-scoped sessions and explicit transaction ownership.
+1. Add real MCP multi-client integration tests for runtime session activation, pathless VM controls, project switching, and teardown. Current unit tests prove registry/proxy separation; transport-level owner isolation still needs direct integration evidence.
 2. Decide whether npm needs OS-level process isolation: the complete install now runs in a private staging tree and only the finished node_modules directory is published, but the staging tree and npm lifecycle scripts still run under the same server identity. A same-user actor or script with access to that identity may modify staging or other writable paths; this is not a sandbox.
 3. If remote support is required in the persistent Node VM, add a connection-pinned fetch transport before re-enabling remote custom extensions; that path currently fails closed.
 4. Validate screenshot worker behavior against real Scratch/TurboWarp/PenguinMod projects. Classic importScripts relative URLs are rebased to the original worker script URL, but self.location.href remains the Blob bootstrap URL; SharedWorker is blocked. No matching-runtime conformance claim is established.
@@ -76,7 +78,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Next task order
 
-1. Scope runtime sessions and transaction ownership by authenticated client and project; remove cross-client process-global state.
+1. Add transport-level multi-client tests for owner/project runtime routing and lifecycle; the registry and transaction ownership are implemented and their current CI regressions pass.
 2. Decide and implement stronger OS-level isolation for npm installation/lifecycle scripts if required; same-identity staging is not a sandbox and unsupported non-strict fallback is weaker.
 3. Implement a connection-pinned persistent Node VM extension transport only if remote loading is required; it currently fails closed.
 4. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes.
