@@ -44,7 +44,8 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Enforce screenshot extension HTTP(S) policy at the connection boundary: resolve and validate the complete DNS answer set, dial a pinned public IP, preserve the original TLS identity, allow exact trusted GET URLs only, and reject redirects.
 - [x] Restrict screenshot browser egress: block service workers and WebSockets, disable WebRTC/WebTransport/EventSource, recursively guard dedicated workers, and block SharedWorker.
 - [ ] Add an equivalent connection-pinned transport to the persistent Node VM before enabling remote extension loads there; it currently fails closed.
-- [ ] Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
+- [x] Bind project-edit transactions to authenticated owner scopes and isolate VM/Node runtime sessions by authenticated owner plus canonical project path. Pathless VM controls resolve the owner's active project; process-default VMs remain only for CLI/self-test compatibility.
+- [ ] Add live MCP multi-client integration tests for owner isolation, project switching, pathless VM controls, and teardown; the current CI evidence is unit/regression-level.
 - [ ] Add the remaining adversarial, interruption, rollback, and cross-client integration tests.
 
 **Exit:** no known transaction data-loss race; workspace enforcement works for every file path; risky extension actions require real authorization; session isolation has tests.
@@ -85,7 +86,7 @@ The modular Python package is the source of truth. A single-file build is option
 ## Stage 5 — Runtime, debugging, and behavioral verification
 
 - Make Scratch, TurboWarp, and PenguinMod runtime adapters explicit and independently testable.
-- Replace process-global runtime state with client/project-scoped sessions.
+- Replace process-global runtime state with client/project-scoped sessions. **Implemented on v5-next:** owner/project registry, per-session built-in VM and Node sidecar, context-local compatibility proxies, active-project routing, bounded lifecycle, and cleanup. Live transport-level multi-client tests and real-runtime conformance remain.
 - Expand deterministic input simulation, stepping, state snapshots, breakpoints, watches, profiling, and screenshots where each engine supports them.
 - Build a real-runtime conformance suite for representative projects.
 - Define the built-in Python VM's supported opcode/semantics matrix; never present it as a complete replacement for real runtimes.
@@ -117,7 +118,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Scope runtime sessions and transaction ownership by authenticated client and project.
+1. Add live MCP multi-client integration tests for owner/project runtime routing, project switching, pathless controls, and cleanup; current unit/regression CI proves separate registry instances and context-local proxies.
 2. Decide whether npm installation and lifecycle scripts require a restricted process identity or OS sandbox. The install tree is staged and published safely, but same-identity code is not sandboxed.
 3. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
 4. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
