@@ -880,6 +880,7 @@ def atomic_output_file(
                     directory=False,
                     create=True,
                     writable=True,
+                    deletable=True,
                 )
                 stream = _windows_handle_to_stream(temporary_handle, "w+b")
                 temporary_handle = None  # ownership transferred to the stream
@@ -1375,6 +1376,7 @@ def exclusive_output_file(
                     directory=False,
                     create=True,
                     writable=True,
+                    deletable=True,
                 )
                 stream = _windows_handle_to_stream(output_handle, "w+b")
                 output_handle = None  # ownership transferred to the stream
