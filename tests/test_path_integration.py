@@ -486,5 +486,38 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                         str(workspace_a), pattern="../outside/*.sb3"
                     )
 
+
+    def test_checkpoint_listing_skips_symlinks_outside_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            outside_checkpoint = outside / "external-project.sb3"
+            outside_checkpoint.write_bytes(b"external checkpoint sentinel")
+
+            backup_dir = workspace / LEGACY.BACKUP_DIR_NAME
+            backup_dir.mkdir()
+            link = backup_dir / "project.external.sb3"
+            try:
+                link.symlink_to(outside_checkpoint)
+            except (OSError, NotImplementedError):
+                self.skipTest("File symlinks are unavailable in this environment")
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                result = LEGACY._impl_checkpoint_manage(str(project_path), "list")
+
+            listed_names = {row["name"] for row in result["checkpoints"]}
+            self.assertNotIn(link.name, listed_names)
+            self.assertEqual(outside_checkpoint.read_bytes(), b"external checkpoint sentinel")
+
+
 if __name__ == "__main__":
     unittest.main()
