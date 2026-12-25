@@ -639,9 +639,8 @@ def run_windows_appcontainer_process(
     system32 = system_root_path / "System32"
     if not (system32 / "cmd.exe").is_file():
         raise ProcessSandboxError("The Windows command interpreter is unavailable to AppContainer lifecycle hooks.")
-    system32 = system32.resolve(strict=True)
-    if system32 not in read_paths:
-        read_paths.append(system32)
+    # System32 is already readable by AppContainer through Windows' built-in
+    # system ACLs. Do not rewrite protected OS-directory security descriptors.
 
     # A fresh moniker prevents another concurrent or previous invocation from
     # sharing this profile's package SID, private data, or temporary directory.
