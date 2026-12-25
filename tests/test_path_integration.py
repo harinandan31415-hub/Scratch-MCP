@@ -554,6 +554,73 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                 (outside / (project_path.name + ".scratch-mcp-notes.json")).exists()
             )
 
+    def test_project_edit_begin_copies_source_through_authorized_input_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            external_project = outside / "external.sb3"
+            self._write_minimal_project(project_path)
+            self._write_minimal_project(external_project)
+            original_bytes = project_path.read_bytes()
+
+            external_data, external_assets = LEGACY.ProjectStore.load(str(external_project))
+            external_data["targets"][0]["name"] = "ExternalSecret"
+            LEGACY.ProjectStore.save_atomic(
+                str(external_project), external_data, external_assets,
+                create_backup=False,
+            )
+
+            original_copy2 = LEGACY.shutil.copy2
+            external_copy_performed = False
+
+            def racing_copy2(source, destination, *args, **kwargs):
+                nonlocal external_copy_performed
+                if Path(source) == project_path:
+                    project_path.unlink()
+                    try:
+                        project_path.symlink_to(external_project)
+                    except (OSError, NotImplementedError) as exc:
+                        self.skipTest(f"File symlinks are unavailable: {exc}")
+                    try:
+                        result = original_copy2(
+                            source, destination, *args, **kwargs
+                        )
+                        external_copy_performed = True
+                        return result
+                    finally:
+                        project_path.unlink(missing_ok=True)
+                        project_path.write_bytes(original_bytes)
+                return original_copy2(source, destination, *args, **kwargs)
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            transaction_id = None
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY.shutil, "copy2", side_effect=racing_copy2
+            ):
+                try:
+                    begun = LEGACY._impl_project_edit_impl(
+                        "begin", path=str(project_path)
+                    )
+                    transaction_id = begun["transaction_id"]
+                    session = LEGACY._edit_get(transaction_id)
+                    staged_data, _ = LEGACY.ProjectStore.load(session["staged_path"])
+                    staged_stage_name = staged_data["targets"][0]["name"]
+                finally:
+                    if transaction_id is not None:
+                        LEGACY._impl_project_edit_impl(
+                            "rollback", transaction_id=transaction_id
+                        )
+
+            self.assertFalse(external_copy_performed)
+            self.assertEqual(staged_stage_name, "Stage")
+
     def test_strict_workspace_rejects_backup_directory_symlink_escape(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
