@@ -10,7 +10,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next at 19e893139ecb7c975b1c9a0ab2e10cd83460c5b75d9036b870828933970cf2aa.
+- Current working branch: v5-next. Latest implementation commit: 3fc1e49a0ddaf4e45ff990da0dbb4827e8eba478ead9da32008d967a8202ca05 (subsequent commits update documentation).
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
@@ -21,6 +21,9 @@ The modular Python package is canonical. The historic single-file implementation
 - Commit 362645 restored the original vm_load and vm_screenshot descriptions after the frozen v4 source-contract test detected metadata drift; Actions runs 51731493572 (push) and 51731501313 (PR synchronize) passed with 92 tests and all v4/bundle gates.
 - Test-first commit 4ddc273 added strict-workspace regressions for recursive scans following an external directory symlink and filename patterns escaping the selected folder; Actions run 51732432126 reproduced exactly those two failures (94 tests run).
 - Fix commit 19e8931 adds a shared folder scanner used by batch diffs and both similarity implementations. It accepts filename-only glob patterns, avoids symlink/junction traversal, and authorizes matching files before inspection or loading. Push run 51732535882 and PR-synchronize run 51732541743 both passed the complete regression workflow.
+- Test-first commit a329334 added a strict-workspace test for a checkpoint symlink pointing outside the workspace; run 51732895004 reproduced the listing leak (95 tests, one failure). Fix commit 8c56cd7 skips symlink/reparse entries and authorizes each regular checkpoint file beneath the backup directory. Reparse detection uses lstat metadata, including the Windows reparse-point attribute for Python 3.11 compatibility.
+- Test-first commit e584d13 added a strict-workspace test requiring the sb2gs decompiler to use the authorized project parent as its working directory; runs 51733049382 (push) and 51733055127 (PR) reproduced the missing cwd (96 tests, one failure). Fix commit 3fc1e49 sets cwd to the canonical source project's parent.
+- Final implementation validation: push run 51733137470 and PR-synchronize run 51733142646 both passed the complete workflow with 96 tests, the frozen v4 CLI/source contract, legacy self-test, deterministic bundle build, and generated bundle self-test.
 - The v5 reliability sprint added same-project commit serialization across fingerprint verification and atomic persistence, plus collision-resistant, byte-verified automatic and manual backups. GitHub Actions runs 51620352226 (push) and 51620361234 (PR synchronize) passed on implementation commit 8c97367.
 - The existing v5 CI run at 37a2fa00439a73ce46ff3c9131d29f903c946d51 succeeded.
 
@@ -40,7 +43,9 @@ The modular Python package is canonical. The historic single-file implementation
 - Derived project-notes files and backup directories are resolved and authorized, closing the in-workspace symlink escapes.
 - Runtime sidecar children (sidecar.js, package.json, package-lock.json, node_modules) are containment-checked beneath the configured runtime root before setup, readiness checks, or process launch.
 - Custom extension registration and VM/screenshot loading require exact host-owned URL trust in SCRATCH_MCP_TRUSTED_EXTENSION_URLS. Model-provided approved_by_user is ignored; allow_unsandboxed expresses intent only; allowed_extension_urls can narrow but never add trust.
-- Test-first commits reproduced the transaction race, timestamp collision, notes/backup symlink escapes, sidecar child symlink escapes, model-only extension trust bypass, and two folder-scan boundary failures before their fixes.
+- Test-first commits reproduced the transaction race, timestamp collision, notes/backup symlink escapes, sidecar child symlink escapes, model-only extension trust bypass, folder-scan traversal/symlink escapes, checkpoint-listing symlink metadata exposure, and an implicit decompiler working directory before their fixes.
+- Checkpoint listings skip symbolic links and Windows reparse-point entries; each returned checkpoint is resolved, authorized, confined to the canonical backup directory, and required to be a regular file.
+- The sb2gs decompiler now runs with cwd set to the canonical authorized source project's parent. Goboscript build already used its authorized project directory; npm/Node sidecar work is rooted in the host-configured runtime directory.
 - Folder scans now reject path separators, absolute/drive-qualified patterns, and `.`/`..`; recursively walk only ordinary child directories; skip symlinked files/directories and junctions; and authorize matched files beneath the selected root. Both push and PR Actions runs passed after the fix.
 - Latest validated change set: 92 unit tests; v4 CLI and contract checks; legacy self-test; portable bundle build and bundle self-test all passed. The sidecar and extension-trust implementation commits have passing push and PR-synchronize workflows.
 
