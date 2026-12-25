@@ -52,5 +52,32 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("'WebTransport'", source)
 
 
+    def test_worker_bootstrap_installs_network_guards_before_loading_worker_script(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertIn("function installNetworkEgressGuards", source)
+        self.assertIn("scope.Worker", source)
+        self.assertIn("scope.SharedWorker", source)
+        self.assertIn("new scope.Blob", source)
+        self.assertIn("importScripts(", source)
+        self.assertIn("import(", source)
+        self.assertIn("guardSource", source)
+        self.assertIn("const workerBootstrap", source)
+
+    def test_worker_bootstrap_blocks_native_network_transports_recursively(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        for name in (
+            "'RTCPeerConnection'",
+            "'webkitRTCPeerConnection'",
+            "'mozRTCPeerConnection'",
+            "'WebTransport'",
+            "'WebSocket'",
+            "'EventSource'",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, source)
+        self.assertIn("scope.Object.defineProperty(scope, name", source)
+        self.assertIn("Object.prototype.hasOwnProperty.call", source)
+
+
 if __name__ == "__main__":
     unittest.main()
