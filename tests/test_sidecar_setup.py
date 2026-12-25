@@ -39,7 +39,10 @@ class SidecarSetupTests(unittest.TestCase):
             client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
             with patch.dict(
                 "os.environ",
-                {"SCRATCH_MCP_PENGUINMOD_VM_GIT_REF": commit},
+                {
+                    "SCRATCH_MCP_PENGUINMOD_VM_GIT_REF": commit,
+                    "SCRATCH_MCP_LINKEDOM_VERSION": "0.18.15",
+                },
                 clear=False,
             ):
                 result = client.setup(
@@ -53,12 +56,14 @@ class SidecarSetupTests(unittest.TestCase):
                 + commit
             )
             self.assertEqual(result["dependencies"]["penguinmod-vm"], expected)
+            self.assertEqual(result["dependencies"]["linkedom"], "0.18.15")
             package = json.loads(
                 (Path(result["runtime_dir"]) / "package.json").read_text(
                     encoding="utf-8"
                 )
             )
             self.assertEqual(package["dependencies"]["penguinmod-vm"], expected)
+            self.assertEqual(package["dependencies"]["linkedom"], "0.18.15")
 
     def test_penguinmod_vm_rejects_a_moving_branch_or_short_commit(self) -> None:
         for ref in ("develop", "b57dd370602d", "not-a-commit"):
@@ -225,6 +230,7 @@ class SidecarSetupTests(unittest.TestCase):
                 "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
                 "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
                 "SCRATCH_MCP_PENGUINMOD_VM_GIT_REF": "b57dd370602d2d7b800df7811f8144154e372141",
+                "SCRATCH_MCP_LINKEDOM_VERSION": "0.18.15",
                 "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "1",
                 "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX": "bubblewrap",
             }
@@ -235,6 +241,7 @@ class SidecarSetupTests(unittest.TestCase):
 
             self.assertTrue(result["npm_lifecycle_scripts_enabled"])
             self.assertTrue(result["npm_lifecycle_scripts_sandboxed"])
+            self.assertEqual(result["dependencies"]["linkedom"], "0.18.15")
             self.assertEqual(
                 result["dependencies"]["penguinmod-vm"],
                 "git+https://github.com/PenguinMod/PenguinMod-Vm.git#"

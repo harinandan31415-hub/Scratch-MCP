@@ -3850,6 +3850,13 @@ let allowedExtensionUrls = new Set();
 
 function loadVM(engine) {
   const pkg = engine === 'penguinmod' ? 'penguinmod-vm' : 'scratch-vm';
+  if (engine === 'penguinmod' && typeof globalThis.DOMParser === 'undefined') {
+    const { DOMParser } = require('linkedom');
+    if (typeof DOMParser !== 'function') {
+      throw new Error('The PenguinMod Node runtime requires a DOMParser implementation.');
+    }
+    globalThis.DOMParser = DOMParser;
+  }
   const VirtualMachine = require(pkg);
   const instance = new VirtualMachine();
   // Safe extension guard: block remote extension fetches unless explicitly allowlisted
@@ -4451,6 +4458,7 @@ class NodeSidecarClient:
         version_env = {
             "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
             "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_GIT_REF",
+            "linkedom": "SCRATCH_MCP_LINKEDOM_VERSION",
             "@turbowarp/packager": "SCRATCH_MCP_PACKAGER_VERSION",
             "@turbowarp/scaffolding": "SCRATCH_MCP_SCAFFOLDING_VERSION",
             "playwright": "SCRATCH_MCP_PLAYWRIGHT_VERSION",
@@ -4475,6 +4483,7 @@ class NodeSidecarClient:
         deps: dict[str, str] = {"scratch-vm": _dep_version("scratch-vm")}
         if include_penguinmod:
             deps["penguinmod-vm"] = _dep_version("penguinmod-vm")
+            deps["linkedom"] = _dep_version("linkedom")
         if include_packager:
             deps["@turbowarp/packager"] = _dep_version("@turbowarp/packager")
         if include_scaffolding:
@@ -4499,7 +4508,8 @@ class NodeSidecarClient:
             if unpinned:
                 required = ", ".join(f"{name}={version_env[name]}" for name in unpinned)
                 raise ValueError(
-                    "Reproducible installation requires exact x.y.z dependency pins. "
+                    "Reproducible installation requires exact registry version pins "
+                    "and a full Git commit pin for the PenguinMod VM. "
                     f"Set these environment variables: {required}"
                 )
 

@@ -32,6 +32,7 @@ SPEC.loader.exec_module(SERVER)
 ENV_NAMES = {
     "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
     "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_GIT_REF",
+    "linkedom": "SCRATCH_MCP_LINKEDOM_VERSION",
     "@turbowarp/packager": "SCRATCH_MCP_PACKAGER_VERSION",
     "@turbowarp/scaffolding": "SCRATCH_MCP_SCAFFOLDING_VERSION",
     "playwright": "SCRATCH_MCP_PLAYWRIGHT_VERSION",
@@ -76,6 +77,7 @@ def main() -> int:
             "@turbowarp/packager": os.environ[ENV_NAMES["@turbowarp/packager"]],
             "@turbowarp/scaffolding": os.environ[ENV_NAMES["@turbowarp/scaffolding"]],
             "playwright": os.environ[ENV_NAMES["playwright"]],
+            "linkedom": os.environ[ENV_NAMES["linkedom"]],
         }
         metadata = {
             name: _package_json(runtime, name)
@@ -102,6 +104,18 @@ def main() -> int:
         node_probe = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { DOMParser } = require('linkedom');
+assert.equal(typeof DOMParser, 'function', 'LinkeDOM must export DOMParser');
+const xmlDocument = new DOMParser().parseFromString(
+  '<xml><block type="test"><value name="ARG"><shadow type="math_number"/></value></block></xml>',
+  'text/xml'
+);
+assert.equal(
+  xmlDocument.querySelectorAll('[type="test"] > value').length,
+  1,
+  'the DOMParser XML document must support the selectors used by PenguinMod'
+);
+globalThis.DOMParser = DOMParser;
 const ScratchVM = require('scratch-vm');
 const PenguinModVM = require('penguinmod-vm');
 const packager = require('@turbowarp/packager');

@@ -155,10 +155,14 @@ official PenguinMod VM fork is pinned separately with
 `SCRATCH_MCP_PENGUINMOD_VM_GIT_REF`, which must be a full 40-character Git
 commit SHA. Its source package identifies itself as `scratch-vm`; Scratch MCP
 installs it under the `penguinmod-vm` dependency key so the upstream Scratch
-VM and PenguinMod fork can be resolved side by side. When no lockfile exists,
-setup generates one from those exact pins without running install scripts, then
-runs `npm ci`; subsequent installs use the lockfile. Unpinned `latest`
-installs are refused when `install=true`.
+VM and PenguinMod fork can be resolved side by side. When PenguinMod is
+enabled, Scratch MCP also installs a pinned `linkedom` package and initializes
+its `DOMParser` on the Node global before loading the fork; an existing host
+`DOMParser` is preserved. This is a focused XML/DOM compatibility shim, not a
+full browser environment. When no lockfile exists, setup generates one from
+those exact pins without running install scripts, then runs `npm ci`;
+subsequent installs use the lockfile. Unpinned `latest` installs are refused
+when `install=true`.
 
 The persistent Node bridge has a bounded response timeout, validates response
 IDs, drains stdout on a dedicated reader thread, redirects stderr to a bounded-
