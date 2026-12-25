@@ -286,7 +286,7 @@ def _windows_validate_component(name: str) -> None:
         not isinstance(name, str)
         or not name
         or name in (".", "..")
-        or any(char in name for char in ("\\x00", "\\", "/", ":"))
+        or any(char in name for char in ("\x00", "\\", "/", ":"))
         or name.endswith((".", " "))
     ):
         raise PathPolicyError(f"Unsafe Windows path component: {name!r}")
@@ -351,8 +351,8 @@ def _windows_open_root_directory(anchor: str):
     api = _windows_api()
     if api is None:
         raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
-    if not anchor or not anchor.endswith("\\\\") and not anchor.endswith("/"):
-        raise PathPolicyError(f"Expected a Windows volume or share root: {anchor!r}")
+    if not anchor:
+        raise PathPolicyError("Expected a Windows volume or share root.")
     ctypes = api["ctypes"]
     wintypes = api["wintypes"]
     access = 0x00000001 | 0x00000020 | 0x00000080 | 0x00100000
