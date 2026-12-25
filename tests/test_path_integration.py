@@ -360,6 +360,44 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertEqual(original_sentinel.read_text(encoding="utf-8"), "original")
             self.assertEqual(external_sentinel.read_text(encoding="utf-8"), "external")
 
+
+    def test_project_edit_cleanup_uses_original_parent_anchor_after_path_replacement(self) -> None:
+        if os.name != "posix" or not PATHS.descriptor_relative_io_available():
+            self.skipTest("This race test requires POSIX descriptor-relative directory handles")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+                transaction_id = begun["transaction_id"]
+                original_work_dir = Path(LEGACY._EDIT_SESSIONS[transaction_id]["work_dir"])
+                moved_workspace = base / "workspace-original"
+                workspace.rename(moved_workspace)
+                workspace.mkdir()
+                replacement_tree = workspace / original_work_dir.name
+                replacement_tree.mkdir()
+                external_sentinel = replacement_tree / "must-not-delete.txt"
+                external_sentinel.write_text("replacement", encoding="utf-8")
+
+                try:
+                    result = LEGACY._impl_project_edit_impl(
+                        "rollback", transaction_id=transaction_id
+                    )
+                    self.assertEqual(result["status"], "rolled_back")
+                    self.assertFalse((moved_workspace / original_work_dir.name).exists())
+                    self.assertEqual(
+                        external_sentinel.read_text(encoding="utf-8"), "replacement"
+                    )
+                finally:
+                    LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
+
     def test_edit_cleanup_propagates_recursive_deletion_errors(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             work_dir = Path(td) / ".scratch-mcp-edit-test"
