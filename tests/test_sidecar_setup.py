@@ -72,6 +72,67 @@ class SidecarSetupTests(unittest.TestCase):
 
 
 
+
+    def test_npm_lockfile_generation_cannot_follow_runtime_child_symlink_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            runtime = base / "runtime"
+            outside = base / "outside"
+            outside.mkdir()
+            external_lock = outside / "package-lock.json"
+            external_lock.write_text("external sentinel", encoding="utf-8")
+            client = LEGACY.NodeSidecarClient(str(runtime))
+            commands: list[tuple[list[str], dict[str, object]]] = []
+
+            def fake_run(command, **kwargs):
+                commands.append((list(command), dict(kwargs)))
+                if "--package-lock-only" in command:
+                    link = runtime / "package-lock.json"
+                    try:
+                        link.symlink_to(external_lock)
+                    except (OSError, NotImplementedError) as exc:
+                        self.skipTest(f"File symlinks are unavailable: {exc}")
+                    # Simulate npm opening its lockfile by pathname after the
+                    # host's preflight checks have completed.
+                    (Path(kwargs["cwd"]) / "package-lock.json").write_text(
+                        json.dumps({"lockfileVersion": 3, "packages": {}}),
+                        encoding="utf-8",
+                    )
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="ok\n", stderr=""
+                )
+
+            def fake_which(name):
+                return f"/fake/{name}" if name in {"npm", "node"} else None
+
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.shutil, "which", side_effect=fake_which
+            ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
+                result = client.setup(install=True)
+
+            self.assertEqual(
+                external_lock.read_text(encoding="utf-8"),
+                "external sentinel",
+                "npm lockfile generation must not write through a raced runtime-root symlink",
+            )
+            self.assertFalse((runtime / "package-lock.json").is_symlink())
+            self.assertEqual(
+                json.loads((runtime / "package-lock.json").read_text(encoding="utf-8"))["lockfileVersion"],
+                3,
+            )
+            self.assertTrue(result["lockfile_present"])
+            self.assertEqual(len(commands), 2)
+            lock_cwd = commands[0][1]["cwd"]
+            ci_cwd = commands[1][1]["cwd"]
+            self.assertNotEqual(
+                lock_cwd, ci_cwd,
+                "Lockfile generation must run in an isolated staging directory, not the live runtime root.",
+            )
+
     def test_runtime_subprocess_cwd_fallback_is_disabled_in_strict_mode(self) -> None:
         runtime = Path(tempfile.gettempdir()) / "scratch-mcp-runtime-fallback"
         anchor = object()
