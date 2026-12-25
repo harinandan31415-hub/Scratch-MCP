@@ -149,3 +149,12 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Push run 51745217401 and PR-synchronize run 51745223160 both passed. Ubuntu ran 114 tests; compile, frozen v4 CLI/source-contract checks, legacy self-test, deterministic bundle build, and generated-bundle self-test passed. Windows passed 13 native filesystem tests and 24 shared path-policy tests (4 platform-specific skips).
 - Remaining transaction filesystem work: snapshot unlink and `shutil.rmtree` temporary-directory cleanup are still pathname-based. Runtime-root creation and npm-managed package-lock.json/node_modules writes remain separate direct-write/process-boundary items.
 - No local tests were run; validation was performed by GitHub Actions.
+
+## 2026-12-25 — Directory-relative transaction snapshot deletion
+
+- Added test-first regressions for deleting a snapshot whose final entry is a symlink and for a transaction work-directory pathname being swapped after its directory handle is opened. Added a native Windows test that checks a file reparse entry is deleted without following its target while the retained parent handle blocks a directory move.
+- Test-only commit 8d8001e ran as push 51747223714 and PR 51747229238. It failed exactly the intended missing-helper cases: two POSIX/shared path-policy tests and one native Windows test.
+- Added `unlink_file_in_directory()`. POSIX opens the directory through no-follow descriptor-relative traversal and unlinks the filename relative to that descriptor. Windows retains the parent handle, opens the child with `FILE_OPEN_REPARSE_POINT`, validates the opened object, and marks that entry for deletion by handle. Strict mode fails closed if neither native backend is available; unsupported non-strict platforms retain an explicitly best-effort fallback.
+- Routed both successful and failed batch-apply snapshot cleanup through the shared helper and exported it from `scratch_mcp.security`.
+- Implementation commit 59a5f37 and follow-up 83e3a85 passed push run 51747524891 and PR run 51747531201. Ubuntu passed 117 tests; Windows passed 14 native filesystem tests and 26 shared path-policy tests (5 expected skips). Frozen v4 CLI/source-contract checks, compile, legacy self-test, deterministic bundle build, and generated-bundle self-test passed.
+- Recursive transaction-directory cleanup remains implemented with pathname-based `shutil.rmtree`; it is a separate outstanding audit item. Validation was performed by GitHub Actions; no local tests were run.
