@@ -4037,8 +4037,14 @@ function installNetworkEgressGuards(scope, guardSource) {
 
         const workerOptions = args[1] && typeof args[1] === 'object' ? args[1] : {};
         const moduleWorker = workerOptions.type === 'module';
+        const classicImportScriptsGuard = moduleWorker
+          ? ''
+          : 'const originalImportScripts = self.importScripts.bind(self);\n' +
+            'self.importScripts = (...urls) => originalImportScripts(...urls.map((url) => new URL(url, ' +
+            JSON.stringify(resolvedUrl) + ').href));\n';
         const workerBootstrap =
           '(' + guardSource + ')(self, ' + JSON.stringify(guardSource) + ');\n' +
+          classicImportScriptsGuard +
           (moduleWorker
             ? 'import(' + JSON.stringify(resolvedUrl) + ').finally(() => URL.revokeObjectURL(location.href));\n'
             : 'try { importScripts(' + JSON.stringify(resolvedUrl) + '); } finally { URL.revokeObjectURL(location.href); }\n');
