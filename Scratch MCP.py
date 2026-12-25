@@ -772,6 +772,29 @@ def _legacy_atomic_output_file(path: pathlib.Path):
         raise
 
 
+@contextlib.contextmanager
+def _atomic_output_stream(path: str | os.PathLike[str]):
+    """Write through the shared atomic publisher, with a legacy fallback."""
+    output_context = (
+        _atomic_output_file(path)
+        if _atomic_output_file is not None
+        else _legacy_atomic_output_file(pathlib.Path(path))
+    )
+    with output_context as stream:
+        yield stream
+
+
+@contextlib.contextmanager
+def _authorized_input_stream(path: str | os.PathLike[str]):
+    """Open an authorized input through no-follow handles when available."""
+    if _open_authorized_file is not None:
+        with _open_authorized_file(path) as stream:
+            yield stream
+        return
+    with pathlib.Path(path).open("rb") as stream:
+        yield stream
+
+
 class ProjectStore:
     """Thread-safe atomic reader/writer for Scratch 3 (.sb3) and PenguinMod (.pmp) ZIPs."""
 
@@ -878,12 +901,7 @@ class ProjectStore:
 
         backup_path: Optional[str] = None
         size_bytes = 0
-        output_context = (
-            _atomic_output_file(p)
-            if _atomic_output_file is not None
-            else _legacy_atomic_output_file(p)
-        )
-        with output_context as temporary_stream:
+        with _atomic_output_stream(p) as temporary_stream:
             with zipfile.ZipFile(
                 temporary_stream, "w", compression=zipfile.ZIP_DEFLATED
             ) as zf:
@@ -1003,12 +1021,18 @@ class ProjectStore:
         if _validate_output_archive_names is not None:
             _validate_output_archive_names(["sprite.json", *needed])
         out = ensure_file_path(output_sprite3)
-        out.parent.mkdir(parents=True, exist_ok=True)
         sprite_json = json.dumps(target, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("sprite.json", sprite_json)
-            for asset_name in sorted(needed):
-                zf.writestr(asset_name, assets[asset_name])
+        with _atomic_output_stream(out) as output_stream:
+            with zipfile.ZipFile(output_stream, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("sprite.json", sprite_json)
+                for asset_name in sorted(needed):
+                    zf.writestr(asset_name, assets[asset_name])
+            output_stream.flush()
+            output_stream.seek(0)
+            with zipfile.ZipFile(output_stream, "r") as verification:
+                bad_member = verification.testzip()
+                if bad_member is not None:
+                    raise IOError(f".sprite3 ZIP CRC verification failed on entry: {bad_member}")
         return {
             "sprite": target_name,
             "output_sprite3": str(out),
@@ -1024,7 +1048,7 @@ class ProjectStore:
         if not sp.is_file():
             raise FileNotFoundError(f".sprite3 file not found: {sp}")
         sp_assets: dict[str, bytes] = {}
-        with zipfile.ZipFile(sp, "r") as zf:
+        with _authorized_input_stream(sp) as sprite_stream, zipfile.ZipFile(sprite_stream, "r") as zf:
             infos = zf.infolist()
             if _validate_archive_infos is not None:
                 _validate_archive_infos(infos)
@@ -4422,8 +4446,8 @@ def _impl_project_report_export(
     built = _build_project_report(path, data, assets, export_format=fmt, include_code=include_code, embed_thumbnails=embed_thumbnails)
     if output_path:
         dest = ensure_file_path(output_path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(built["content"], encoding="utf-8")
+        with _atomic_output_stream(dest) as output_stream:
+            output_stream.write(built["content"].encode("utf-8"))
         return {"format": fmt, "output_path": str(dest), "chars": len(built["content"])}
     return {"format": fmt, "content": built["content"], "chars": len(built["content"])}
 
@@ -6055,7 +6079,8 @@ def _impl_costume_manage(
             fmt = "svg"
         elif source_file:
             sf = ensure_file_path(source_file)
-            blob = sf.read_bytes()
+            with _authorized_input_stream(sf) as source_stream:
+                blob = source_stream.read()
             fmt = (data_format or sf.suffix.lstrip(".")).lower()
         elif source_base64:
             blob = base64.b64decode(source_base64)
@@ -6150,7 +6175,8 @@ def _impl_sound_manage(
             raise ValueError("'name' required.")
         if source_file:
             sf = ensure_file_path(source_file)
-            blob = sf.read_bytes()
+            with _authorized_input_stream(sf) as source_stream:
+                blob = source_stream.read()
             fmt = (data_format or sf.suffix.lstrip(".")).lower()
         elif source_base64:
             blob = base64.b64decode(source_base64)
@@ -6213,7 +6239,8 @@ def _impl_font_manage(
             raise ValueError("'name' required.")
         if source_file:
             sf = ensure_file_path(source_file)
-            blob = sf.read_bytes()
+            with _authorized_input_stream(sf) as source_stream:
+                blob = source_stream.read()
             fmt = (data_format or sf.suffix.lstrip(".")).lower()
         elif source_base64:
             blob = base64.b64decode(source_base64)
@@ -6543,8 +6570,8 @@ def _impl_stage_render_svg(
         source = str(ensure_file_path(path))
     if output_svg:
         out = ensure_file_path(output_svg)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(svg, encoding="utf-8")
+        with _atomic_output_stream(out) as output_stream:
+            output_stream.write(svg.encode("utf-8"))
         return {"source": source, "output_svg": str(out), "bytes": len(svg.encode("utf-8"))}
     return {"source": source, "svg": svg, "bytes": len(svg.encode("utf-8"))}
 
@@ -7011,8 +7038,8 @@ def _impl_asset_extract(
         raise ValueError(f"Asset blob '{md5ext}' missing from archive.")
     if output_file:
         out = ensure_file_path(output_file)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(blob)
+        with _atomic_output_stream(out) as output_stream:
+            output_stream.write(blob)
         return {"output_file": str(out), "md5ext": md5ext, "size_bytes": len(blob)}
     return {
         "name": name, "md5ext": md5ext, "dataFormat": entry.get("dataFormat"),
@@ -7091,8 +7118,8 @@ def _impl_sound_generate_tone(
     res: dict[str, Any] = {"sample_rate": sr, "sample_count": n_samples, "duration": dur, "bytes": len(wav_bytes)}
     if output_wav:
         out = ensure_file_path(output_wav)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(wav_bytes)
+        with _atomic_output_stream(out) as output_stream:
+            output_stream.write(wav_bytes)
         res["output_wav"] = str(out)
     if add_to_project:
         if not target:
