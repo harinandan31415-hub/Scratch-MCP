@@ -8,7 +8,14 @@ from unittest.mock import patch
 from pathlib import Path
 
 from scratch_mcp.security import PathPolicy, PathPolicyError
-from scratch_mcp.security.paths import path_policy_status, resolve_configured_path
+from scratch_mcp.security.paths import (
+    atomic_output_file,
+    descriptor_relative_io_available,
+    exclusive_output_file,
+    open_authorized_file,
+    path_policy_status,
+    resolve_configured_path,
+)
 
 
 class PathPolicyTests(unittest.TestCase):
@@ -140,6 +147,89 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(status["mode"], "strict")
         self.assertTrue(status["enforced"])
         self.assertTrue(status["roots_valid"])
+
+
+
+    @unittest.skipUnless(
+        descriptor_relative_io_available(),
+        "Descriptor-relative no-follow I/O is unavailable on this platform",
+    )
+    def test_open_authorized_file_rejects_final_symlink_swap_after_directory_open(self) -> None:
+        target = self.workspace / "project.sb3"
+        target.write_bytes(b"workspace project")
+        external = self.outside / "secret.sb3"
+        external.write_bytes(b"external secret")
+        original_open = os.open
+        swapped = False
+
+        def racing_open(path, flags, *args, **kwargs):
+            nonlocal swapped
+            if path == target.name and kwargs.get("dir_fd") is not None and not swapped:
+                swapped = True
+                target.unlink()
+                target.symlink_to(external)
+            return original_open(path, flags, *args, **kwargs)
+
+        env = {
+            "SCRATCH_MCP_PATH_MODE": "strict",
+            "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace),
+        }
+        with patch.dict(os.environ, env, clear=False), patch(
+            "scratch_mcp.security.paths.os.open", side_effect=racing_open
+        ):
+            with self.assertRaises(OSError):
+                with open_authorized_file(target) as stream:
+                    stream.read()
+
+        self.assertTrue(swapped)
+        self.assertEqual(external.read_bytes(), b"external secret")
+
+    @unittest.skipUnless(
+        descriptor_relative_io_available(),
+        "Descriptor-relative no-follow I/O is unavailable on this platform",
+    )
+    def test_atomic_output_rejects_parent_symlink_swap_before_temp_creation(self) -> None:
+        output_dir = self.workspace / "exports"
+        output_dir.mkdir()
+        external_target = self.outside / "should-not-exist.sb3"
+        original_open = os.open
+        swapped = False
+
+        def racing_open(path, flags, *args, **kwargs):
+            nonlocal swapped
+            if path == output_dir.name and kwargs.get("dir_fd") is not None and not swapped:
+                swapped = True
+                output_dir.rename(self.workspace / "exports-original")
+                output_dir.symlink_to(self.outside, target_is_directory=True)
+            return original_open(path, flags, *args, **kwargs)
+
+        env = {
+            "SCRATCH_MCP_PATH_MODE": "strict",
+            "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace),
+        }
+        with patch.dict(os.environ, env, clear=False), patch(
+            "scratch_mcp.security.paths.os.open", side_effect=racing_open
+        ):
+            with self.assertRaises(OSError):
+                with atomic_output_file(output_dir / "should-not-exist.sb3") as stream:
+                    stream.write(b"must not escape")
+
+        self.assertTrue(swapped)
+        self.assertFalse(external_target.exists())
+        self.assertFalse((self.workspace / "exports-original" / "should-not-exist.sb3").exists())
+
+    def test_exclusive_output_file_refuses_existing_destination(self) -> None:
+        destination = self.workspace / "backup.sb3"
+        destination.write_bytes(b"existing")
+        env = {
+            "SCRATCH_MCP_PATH_MODE": "strict",
+            "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace),
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with self.assertRaises(FileExistsError):
+                with exclusive_output_file(destination) as stream:
+                    stream.write(b"replacement")
+        self.assertEqual(destination.read_bytes(), b"existing")
 
 
 if __name__ == "__main__":
