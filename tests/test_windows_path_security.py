@@ -481,5 +481,28 @@ class WindowsPathSecurityTests(unittest.TestCase):
         )
 
 
+    def test_runtime_subprocess_anchor_retains_ancestor_directory_handles(self) -> None:
+        self._native_component_opener()
+        runtime = self.workspace / "runtime-root"
+        runtime.mkdir()
+        anchor = paths.open_directory_anchor(runtime)
+        self.addCleanup(anchor.close)
+        cwd, pass_fds = paths.directory_anchor_subprocess_cwd(anchor)
+        self.assertEqual(cwd, str(runtime))
+        self.assertEqual(pass_fds, ())
+
+        moved = self.outside / "moved-workspace"
+        try:
+            self.workspace.rename(moved)
+        except OSError:
+            moved_succeeded = False
+        else:
+            moved_succeeded = True
+        self.assertFalse(
+            moved_succeeded,
+            "Subprocess cwd anchors must retain ancestor handles until the child starts.",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
