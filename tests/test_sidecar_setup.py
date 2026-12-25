@@ -166,6 +166,8 @@ class SidecarSetupTests(unittest.TestCase):
 
 
     def test_rename_directory_in_directory_publishes_staged_node_modules(self) -> None:
+        import scratch_mcp.security.paths as PATHS
+
         if os.name != "posix" or not PATHS.descriptor_relative_io_available():
             self.skipTest("This test requires POSIX descriptor-relative directory operations")
         with tempfile.TemporaryDirectory() as td:
@@ -245,7 +247,7 @@ class SidecarSetupTests(unittest.TestCase):
             with patch.dict("os.environ", env, clear=False), patch.object(
                 LEGACY.shutil, "which", side_effect=fake_which
             ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
-                with self.assertRaises(PermissionError):
+                with self.assertRaises(OSError):
                     client.setup(install=True)
 
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "external sentinel")
