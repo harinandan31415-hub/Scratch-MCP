@@ -305,5 +305,77 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(external.read_text(encoding="utf-8"), "external sentinel")
 
 
+    def test_unlink_file_in_directory_removes_final_symlink_not_target(self) -> None:
+        from scratch_mcp.security.paths import unlink_file_in_directory
+
+        link = self.workspace / "batch.snapshot"
+        external = self.outside / "external.snapshot"
+        external.write_bytes(b"external sentinel")
+        try:
+            link.symlink_to(external)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"File symlink creation is unavailable: {exc}")
+
+        env = {
+            "SCRATCH_MCP_PATH_MODE": "strict",
+            "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace),
+        }
+        with patch.dict(os.environ, env, clear=False):
+            unlink_file_in_directory(self.workspace, link.name)
+
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(external.read_bytes(), b"external sentinel")
+
+    @unittest.skipUnless(
+        descriptor_relative_io_available(),
+        "Descriptor-relative no-follow I/O is unavailable on this platform",
+    )
+    def test_unlink_file_in_directory_uses_retained_directory_after_path_swap(self) -> None:
+        from scratch_mcp.security.paths import unlink_file_in_directory
+
+        work_dir = self.workspace / ".scratch-mcp-edit-test"
+        moved_dir = self.workspace / ".scratch-mcp-edit-moved"
+        work_dir.mkdir()
+        snapshot = work_dir / "batch.snapshot"
+        snapshot.write_bytes(b"private snapshot")
+        external = self.outside / snapshot.name
+        external.write_bytes(b"external sentinel")
+        original_unlink = os.unlink
+        swapped = False
+
+        def racing_unlink(name, *args, **kwargs):
+            nonlocal swapped
+            if name == snapshot.name and kwargs.get("dir_fd") is not None and not swapped:
+                work_dir.rename(moved_dir)
+                try:
+                    work_dir.symlink_to(self.outside, target_is_directory=True)
+                except (OSError, NotImplementedError) as exc:
+                    raise unittest.SkipTest(
+                        f"Directory symlink creation is unavailable: {exc}"
+                    )
+                swapped = True
+            return original_unlink(name, *args, **kwargs)
+
+        env = {
+            "SCRATCH_MCP_PATH_MODE": "strict",
+            "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace),
+        }
+        try:
+            with patch.dict(os.environ, env, clear=False), patch(
+                "scratch_mcp.security.paths.os.unlink", side_effect=racing_unlink
+            ):
+                unlink_file_in_directory(work_dir, snapshot.name)
+
+            self.assertTrue(swapped)
+            self.assertFalse((moved_dir / snapshot.name).exists())
+            self.assertEqual(external.read_bytes(), b"external sentinel")
+        finally:
+            if work_dir.is_symlink():
+                work_dir.unlink()
+            if moved_dir.exists():
+                import shutil
+                shutil.rmtree(moved_dir)
+
+
 if __name__ == "__main__":
     unittest.main()

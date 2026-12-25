@@ -355,5 +355,40 @@ class WindowsPathSecurityTests(unittest.TestCase):
         self.assertEqual(external.read_text(encoding="utf-8"), "external sentinel")
 
 
+    def test_unlink_reparse_entry_without_following_target_and_hold_parent_handle(self) -> None:
+        opener = self._native_component_opener()
+        del opener
+        link = self.workspace / "batch.snapshot"
+        external = self.outside / "external.snapshot"
+        external.write_bytes(b"external sentinel")
+        self._create_file_symlink(link, external)
+
+        mark_for_delete = paths._windows_mark_handle_for_delete
+        moved_parent = self.outside / "moved-workspace"
+        parent_move_succeeded = False
+
+        def check_parent_is_retained(handle):
+            nonlocal parent_move_succeeded
+            try:
+                self.workspace.rename(moved_parent)
+                parent_move_succeeded = True
+            except OSError:
+                pass
+            return mark_for_delete(handle)
+
+        with patch.object(
+            paths, "_windows_mark_handle_for_delete",
+            side_effect=check_parent_is_retained,
+        ):
+            paths.unlink_file_in_directory(self.workspace, link.name)
+
+        self.assertFalse(
+            parent_move_succeeded,
+            "The parent directory handle must prevent a move during relative deletion.",
+        )
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(external.read_bytes(), b"external sentinel")
+
+
 if __name__ == "__main__":
     unittest.main()
