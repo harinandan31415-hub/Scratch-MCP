@@ -422,5 +422,69 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                     enable_remote=True,
                 )
 
+
+    def test_recursive_folder_scans_do_not_follow_external_symlink_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace_a = base / "workspace_a"
+            workspace_b = base / "workspace_b"
+            outside = base / "outside"
+            workspace_a.mkdir()
+            workspace_b.mkdir()
+            outside.mkdir()
+            self._write_minimal_project(outside / "external-secret.sb3")
+            link = workspace_a / "linked"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("Directory symlinks are unavailable in this environment")
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": os.pathsep.join(
+                    (str(workspace_a), str(workspace_b))
+                ),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                batch = LEGACY._impl_project_diff_batch(
+                    str(workspace_a), str(workspace_b), recursive=True
+                )
+                similarity = LEGACY._impl_project_similarity(
+                    str(workspace_a), recursive=True
+                )
+
+            self.assertEqual(batch["total"], 0)
+            self.assertNotIn("external-secret.sb3", json.dumps(similarity))
+            self.assertNotIn(str(outside), json.dumps(batch))
+            self.assertNotIn(str(outside), json.dumps(similarity))
+
+    def test_folder_scan_patterns_cannot_escape_selected_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace_a = base / "workspace_a"
+            workspace_b = base / "workspace_b"
+            outside = base / "outside"
+            workspace_a.mkdir()
+            workspace_b.mkdir()
+            outside.mkdir()
+            self._write_minimal_project(outside / "external-secret.sb3")
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": os.pathsep.join(
+                    (str(workspace_a), str(workspace_b))
+                ),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(ValueError):
+                    LEGACY._impl_project_diff_batch(
+                        str(workspace_a), str(workspace_b),
+                        pattern="../outside/*.sb3",
+                    )
+                with self.assertRaises(ValueError):
+                    LEGACY._impl_project_similarity(
+                        str(workspace_a), pattern="../outside/*.sb3"
+                    )
+
 if __name__ == "__main__":
     unittest.main()
