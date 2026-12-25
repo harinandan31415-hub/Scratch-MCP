@@ -104,7 +104,7 @@ if not _V5_SRC_DIR.is_dir():
 
 
 def extract_server_contract(source: str) -> dict[str, Any]:
-    match = re.search(r"(?m)^def build_server\\s*\\(", source)
+    match = re.search(r"(?m)^def build_server\s*\(", source)
     if match is None:
         raise ValueError("Could not locate build_server() in the compatibility server.")
     start = match.start()
