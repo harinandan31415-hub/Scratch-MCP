@@ -851,13 +851,24 @@ def _runtime_subprocess_cwd_kwargs(
     anchor: Any,
 ) -> dict[str, Any]:
     """Build process cwd arguments from the retained runtime root where possible."""
+    mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
     if anchor is not None and _directory_anchor_subprocess_cwd is not None:
-        cwd, pass_fds = _directory_anchor_subprocess_cwd(anchor)
+        try:
+            cwd, pass_fds = _directory_anchor_subprocess_cwd(anchor)
+        except (_PathPolicyError, OSError, NotImplementedError) as exc:
+            if mode == "strict":
+                raise RuntimeError(
+                    "Strict workspace mode requires a handle-backed runtime subprocess working directory."
+                ) from exc
+            LOG.warning(
+                "Safe runtime subprocess cwd is unavailable; using the compatibility pathname fallback: %s",
+                exc,
+            )
+            return {"cwd": str(directory)}
         options: dict[str, Any] = {"cwd": cwd}
         if pass_fds:
             options["pass_fds"] = pass_fds
         return options
-    mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
     if mode == "strict":
         raise RuntimeError(
             "Strict workspace mode requires a handle-backed runtime subprocess working directory."
@@ -4229,8 +4240,23 @@ class NodeSidecarClient:
             raise RuntimeError("Node.js not found on PATH. Use engine='builtin' or install Node.js 20+.")
 
         anchor = None
-        if _open_directory_anchor is not None:
+        has_native_anchor = bool(
+            _open_directory_anchor is not None
+            and (
+                (_descriptor_relative_io_available is not None and _descriptor_relative_io_available())
+                or (
+                    os.name == "nt"
+                    and _native_windows_handle_io_available is not None
+                    and _native_windows_handle_io_available()
+                )
+            )
+        )
+        if has_native_anchor:
             anchor = _open_directory_anchor(self.runtime_dir, writable=False)
+        elif os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower() == "strict":
+            raise RuntimeError(
+                "Strict workspace mode requires native no-follow directory handles for Node startup."
+            )
         try:
             sidecar = self._runtime_child_path("sidecar.js")
             node_modules_path = self._runtime_child_path("node_modules")
