@@ -20,6 +20,29 @@ SPEC.loader.exec_module(LEGACY)
 
 
 class SidecarSetupTests(unittest.TestCase):
+    def test_runtime_dependency_smoke_resolves_package_metadata_without_exports_subpaths(self) -> None:
+        smoke_test = (
+            ROOT / "tools" / "test_runtime_dependency_setup.py"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("function packageMetadata(packageSpecifier, expectedPackageName)", smoke_test)
+        self.assertIn("fs.realpathSync(require.resolve(packageSpecifier))", smoke_test)
+        self.assertIn(
+            "packageMetadata('penguinmod-vm', 'scratch-vm')",
+            smoke_test,
+        )
+        for package_name in (
+            "scratch-vm",
+            "penguinmod-vm",
+            "@turbowarp/packager",
+            "@turbowarp/scaffolding",
+            "playwright",
+        ):
+            self.assertNotIn(
+                f"require.resolve('{package_name}/package.json')",
+                smoke_test,
+            )
+
     def test_screenshot_uses_exported_scaffolding_min_entry(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))

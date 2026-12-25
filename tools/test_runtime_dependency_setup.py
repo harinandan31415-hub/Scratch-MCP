@@ -105,6 +105,34 @@ def main() -> int:
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { DOMParser, parseHTML } = require('linkedom');
+const path = require('node:path');
+
+function packageMetadata(packageSpecifier, expectedPackageName) {
+  const resolvedEntry = fs.realpathSync(require.resolve(packageSpecifier));
+  let directory = path.dirname(resolvedEntry);
+
+  while (true) {
+    const metadataPath = path.join(directory, 'package.json');
+    try {
+      const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+      if (metadata.name === expectedPackageName) {
+        return metadata;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+        throw error;
+      }
+    }
+
+    const parentDirectory = path.dirname(directory);
+    if (parentDirectory === directory) break;
+    directory = parentDirectory;
+  }
+
+  throw new Error(
+    `Could not locate package metadata for ${packageSpecifier} (expected ${expectedPackageName}).`
+  );
+}
 assert.equal(typeof DOMParser, 'function', 'LinkeDOM must export DOMParser');
 const xmlDocument = new DOMParser().parseFromString(
   '<xml><block type="test"><value name="ARG"><shadow type="math_number"/></value></block></xml>',
@@ -145,11 +173,11 @@ assert.ok(packager, 'TurboWarp Packager must load');
 assert.equal(typeof playwright.chromium.launch, 'function', 'Playwright Chromium API must load');
 assert.ok(fs.statSync(scaffolding).isFile(), 'TurboWarp scaffolding bundle must exist');
 console.log(JSON.stringify({
-  scratchVm: JSON.parse(fs.readFileSync(require.resolve('scratch-vm/package.json'), 'utf8')).version,
-  penguinmodVmAlias: JSON.parse(fs.readFileSync(require.resolve('penguinmod-vm/package.json'), 'utf8')).version,
-  packager: JSON.parse(fs.readFileSync(require.resolve('@turbowarp/packager/package.json'), 'utf8')).version,
-  scaffolding: JSON.parse(fs.readFileSync(require.resolve('@turbowarp/scaffolding/package.json'), 'utf8')).version,
-  playwright: JSON.parse(fs.readFileSync(require.resolve('playwright/package.json'), 'utf8')).version
+  scratchVm: packageMetadata('scratch-vm', 'scratch-vm').version,
+  penguinmodVmAlias: packageMetadata('penguinmod-vm', 'scratch-vm').version,
+  packager: packageMetadata('@turbowarp/packager', '@turbowarp/packager').version,
+  scaffolding: packageMetadata('@turbowarp/scaffolding/min', '@turbowarp/scaffolding').version,
+  playwright: packageMetadata('playwright', 'playwright').version
 }));
 """
         probe = subprocess.run(
