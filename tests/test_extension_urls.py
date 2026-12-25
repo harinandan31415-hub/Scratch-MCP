@@ -98,5 +98,97 @@ class ExtensionURLTests(unittest.TestCase):
                 with self.assertRaises(ExtensionTrustError):
                     configured_trusted_extension_urls()
 
+
+    def test_resolves_and_pins_only_public_extension_addresses(self) -> None:
+        import socket
+        from scratch_mcp.security.urls import resolve_extension_host_addresses
+
+        calls = []
+
+        def fake_resolver(host, port, *, type):
+            calls.append((host, port, type))
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("151.101.1.69", port)),
+            ]
+
+        urls = [
+            "https://extensions.example.org/extension.js",
+            "https://extensions.example.org/another.js",
+            "https://cdn.example.net/extension.js",
+            "data:text/javascript,globalThis.extensionLoaded=true",
+        ]
+
+        def resolver(host, port, *, type):
+            if host == "extensions.example.org":
+                return fake_resolver(host, port, type=type)
+            calls.append((host, port, type))
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.32.47", port)),
+            ]
+
+        self.assertEqual(
+            resolve_extension_host_addresses(urls, resolver=resolver),
+            {
+                "extensions.example.org": "93.184.216.34",
+                "cdn.example.net": "104.18.32.47",
+            },
+        )
+        self.assertEqual(
+            [item[0] for item in calls],
+            ["extensions.example.org", "cdn.example.net"],
+            "Each hostname should be resolved exactly once.",
+        )
+
+    def test_rejects_mixed_public_and_private_dns_answers(self) -> None:
+        import socket
+        from scratch_mcp.security.urls import ExtensionNetworkError, resolve_extension_host_addresses
+
+        def fake_resolver(host, port, *, type):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+            ]
+
+        with self.assertRaises(ExtensionNetworkError):
+            resolve_extension_host_addresses(
+                ["https://extensions.example.org/extension.js"],
+                resolver=fake_resolver,
+            )
+
+    def test_rejects_private_only_dns_answers(self) -> None:
+        import socket
+        from scratch_mcp.security.urls import ExtensionNetworkError, resolve_extension_host_addresses
+
+        def fake_resolver(host, port, *, type):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", port)),
+            ]
+
+        with self.assertRaises(ExtensionNetworkError):
+            resolve_extension_host_addresses(
+                ["https://extensions.example.org/extension.js"],
+                resolver=fake_resolver,
+            )
+
+    def test_rejects_literal_non_public_ip_even_when_url_validation_is_bypassed(self) -> None:
+        from scratch_mcp.security.urls import ExtensionNetworkError, resolve_extension_host_addresses
+
+        with self.assertRaises(ExtensionNetworkError):
+            resolve_extension_host_addresses(["https://127.0.0.1/extension.js"])
+
+    def test_dns_resolution_failure_fails_closed(self) -> None:
+        from scratch_mcp.security.urls import ExtensionNetworkError, resolve_extension_host_addresses
+
+        def fake_resolver(host, port, *, type):
+            raise OSError("resolver unavailable")
+
+        with self.assertRaises(ExtensionNetworkError):
+            resolve_extension_host_addresses(
+                ["https://extensions.example.org/extension.js"],
+                resolver=fake_resolver,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
