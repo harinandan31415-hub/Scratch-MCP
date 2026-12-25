@@ -72,6 +72,12 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("importScripts(' + JSON.stringify(resolvedUrl) + ');", source)
         self.assertIn("import(' + JSON.stringify(resolvedUrl) + ').finally", source)
 
+    def test_classic_worker_relative_imports_resolve_against_original_script_url(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertIn("const originalImportScripts = self.importScripts.bind(self)", source)
+        self.assertIn("new URL(url, " + "JSON.stringify(resolvedUrl)", source)
+        self.assertIn("self.importScripts = (...urls)", source)
+
     def test_worker_bootstrap_blocks_native_network_transports_recursively(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
         for name in (
