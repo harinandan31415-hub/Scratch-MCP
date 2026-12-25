@@ -32,8 +32,9 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Authorize checkpoint-list entries beneath the backup directory; skip symbolic links and Windows reparse-point entries.
 - [x] Run sb2gs decompilation from the authorized source project's parent; keep other external-process working directories explicitly authorized or host-owned.
 - [x] Add no-follow archive reads, same-directory atomic ProjectStore publication, and exclusive SHA-256-verified backup creation using POSIX descriptor-relative and native Windows handle-relative helpers.
-- [x] Add path-swap regressions for ProjectStore load/save, notes read/write, fingerprint/cached project reads, transaction-begin staging, batch snapshot/rollback, and directory-relative snapshot-file deletion.
-- [ ] Complete the remaining direct-write and path-reopen audit. Notes, fingerprints, cached project reads, transaction-begin staging, Python-generated sidecar.js/package.json publication, batch snapshot/rollback data movement, and snapshot-file deletion now use shared security primitives. Runtime-root creation, npm-managed package-lock.json/node_modules writes and process cwd handling, and recursive transaction temporary-directory cleanup remain under review.
+- [x] Add path-swap regressions for ProjectStore load/save, notes read/write, fingerprint/cached project reads, transaction-begin staging, batch snapshot/rollback, directory-relative snapshot-file deletion, and recursive transaction-directory cleanup.
+- [x] Make recursive transaction cleanup parent-anchor-relative: POSIX uses shutil.rmtree(..., dir_fd=...) only with CPython's symlink-attack-resistant fd implementation; Windows enumerates and deletes children by retained native handles and never traverses reparse points. Cleanup errors remain observable and retryable where a session exists.
+- [ ] Complete the remaining direct-write and path-reopen audit. Notes, fingerprints, cached project reads, transaction-begin staging, Python-generated sidecar.js/package.json publication, batch snapshot/rollback data movement, snapshot-file deletion, and recursive transaction-directory cleanup now use shared security primitives. Runtime-root creation, npm-managed package-lock.json/node_modules writes and process cwd handling remain under review.
 - [x] Implement native Windows handle-relative/reparse-point protection for the shared path helpers. Strict Windows workspace mode fails closed if this backend is unavailable; platforms without either native backend retain a best-effort fallback.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [ ] Enforce remote-extension redirect and DNS/network policy at connection time.
@@ -110,7 +111,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Audit recursive transaction temporary-directory cleanup (`shutil.rmtree`), then runtime-root creation and npm-managed package-lock.json/node_modules writes and process cwd handling.
+1. Audit runtime-root creation and npm-managed package-lock.json/node_modules writes and process cwd handling.
 2. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary; exact starting-URL trust alone is insufficient.
 3. Isolate runtime sessions and transaction ownership by client and project.
 4. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
