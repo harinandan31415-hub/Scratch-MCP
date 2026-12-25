@@ -6271,11 +6271,13 @@ def _impl_goboscript_bridge(action: str, path: Optional[str] = None, out_dir: Op
             raise RuntimeError("sb2gs CLI not found on PATH.")
         if not path:
             raise ValueError("'path' (.sb3 file) required.")
-        cmd = [sb2gs, str(ensure_file_path(path))]
+        source_path = ensure_file_path(path)
+        cmd = [sb2gs, str(source_path)]
         if out_dir:
             cmd.extend(["-o", str(ensure_file_path(out_dir))])
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=300, close_fds=True, shell=False,
+            cmd, cwd=str(source_path.parent), capture_output=True, text=True,
+            timeout=300, close_fds=True, shell=False,
         )
         return {"ok": proc.returncode == 0, "stdout": proc.stdout, "stderr": proc.stderr}
     raise ValueError(f"Unknown goboscript action: {action}")
