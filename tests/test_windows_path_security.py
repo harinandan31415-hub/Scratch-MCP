@@ -390,5 +390,77 @@ class WindowsPathSecurityTests(unittest.TestCase):
         self.assertEqual(external.read_bytes(), b"external sentinel")
 
 
+    def test_recursive_cleanup_removes_directory_reparse_entries_without_following_targets(self) -> None:
+        self._native_component_opener()
+        work_dir = self.workspace / "transaction"
+        nested = work_dir / "nested"
+        nested.mkdir(parents=True)
+        external = self.outside / "external"
+        external.mkdir()
+        sentinel = external / "sentinel.txt"
+        sentinel.write_text("must survive", encoding="utf-8")
+        self._create_directory_symlink(nested / "external-link", external)
+
+        removed = paths.remove_tree_in_directory(self.workspace, work_dir.name)
+
+        self.assertTrue(removed)
+        self.assertFalse(work_dir.exists())
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "must survive")
+
+    def test_recursive_cleanup_rejects_reparse_point_transaction_root(self) -> None:
+        self._native_component_opener()
+        external = self.outside / "external"
+        external.mkdir()
+        sentinel = external / "sentinel.txt"
+        sentinel.write_text("must survive", encoding="utf-8")
+        link = self.workspace / "transaction-link"
+        self._create_directory_symlink(link, external)
+
+        with self.assertRaises((PathPolicyError, OSError)):
+            paths.remove_tree_in_directory(self.workspace, link.name)
+
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "must survive")
+
+    def test_recursive_cleanup_fails_closed_without_native_handle_backend(self) -> None:
+        work_dir = self.workspace / "transaction"
+        work_dir.mkdir()
+        (work_dir / "staged.bin").write_bytes(b"staged")
+        with patch.object(paths, "native_windows_handle_io_available", return_value=False):
+            with self.assertRaises(PathPolicyError):
+                paths.remove_tree_in_directory(self.workspace, work_dir.name)
+        self.assertTrue((work_dir / "staged.bin").is_file())
+
+    def test_recursive_cleanup_retains_parent_handle_until_tree_is_deleted(self) -> None:
+        self._native_component_opener()
+        work_dir = self.workspace / "transaction"
+        work_dir.mkdir()
+        (work_dir / "staged.bin").write_bytes(b"staged")
+        moved = self.outside / "moved-workspace"
+        parent_move_succeeded = False
+        mark_for_delete = paths._windows_mark_handle_for_delete
+
+        def check_parent_is_retained(handle):
+            nonlocal parent_move_succeeded
+            try:
+                self.workspace.rename(moved)
+                parent_move_succeeded = True
+            except OSError:
+                pass
+            return mark_for_delete(handle)
+
+        with patch.object(
+            paths, "_windows_mark_handle_for_delete",
+            side_effect=check_parent_is_retained,
+        ):
+            paths.remove_tree_in_directory(self.workspace, work_dir.name)
+
+        self.assertFalse(
+            parent_move_succeeded,
+            "Recursive cleanup must retain the parent directory handle while deleting children.",
+        )
+        self.assertFalse(work_dir.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

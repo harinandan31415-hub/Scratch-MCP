@@ -21,6 +21,8 @@ import sys
 sys.modules[SPEC.name] = LEGACY
 SPEC.loader.exec_module(LEGACY)
 
+import scratch_mcp.security.paths as PATHS
+
 
 class LegacyPathIntegrationTests(unittest.TestCase):
     def test_legacy_mode_remains_backward_compatible(self) -> None:
@@ -303,6 +305,100 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                 self.assertEqual(manual_one.read_bytes(), current_bytes)
                 self.assertEqual(manual_two.read_bytes(), current_bytes)
 
+
+
+    def test_recursive_transaction_cleanup_is_parent_relative_and_does_not_follow_links(self) -> None:
+        if not PATHS.descriptor_relative_io_available():
+            self.skipTest("POSIX descriptor-relative filesystem operations are unavailable")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            parent = workspace / "transactions"
+            parent.mkdir()
+            work_dir = parent / "tx-one"
+            nested = work_dir / "nested"
+            nested.mkdir(parents=True)
+            external_target = outside / "sentinel.txt"
+            external_target.write_text("must survive", encoding="utf-8")
+            link = nested / "external"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Directory symlinks are unavailable: {exc}")
+
+            removed = PATHS.remove_tree_in_directory(parent, work_dir.name)
+            self.assertTrue(removed)
+            self.assertFalse(work_dir.exists())
+            self.assertEqual(external_target.read_text(encoding="utf-8"), "must survive")
+
+            # A replacement of the parent path with a symlink must not redirect
+            # the cleanup to a same-named transaction tree outside the workspace.
+            parent = workspace / "redirectable"
+            parent.mkdir()
+            original_tree = parent / "tx-two"
+            original_tree.mkdir()
+            original_sentinel = original_tree / "original.txt"
+            original_sentinel.write_text("original", encoding="utf-8")
+            external_parent = outside / "redirect-target"
+            external_parent.mkdir()
+            external_tree = external_parent / "tx-two"
+            external_tree.mkdir()
+            external_sentinel = external_tree / "external.txt"
+            external_sentinel.write_text("external", encoding="utf-8")
+            moved_parent = workspace / "redirectable-held"
+            parent.rename(moved_parent)
+            try:
+                parent.symlink_to(external_parent, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Directory symlink creation is unavailable: {exc}")
+
+            with self.assertRaises((PermissionError, OSError)):
+                PATHS.remove_tree_in_directory(parent, "tx-two")
+            self.assertEqual(original_sentinel.read_text(encoding="utf-8"), "original")
+            self.assertEqual(external_sentinel.read_text(encoding="utf-8"), "external")
+
+    def test_edit_cleanup_propagates_recursive_deletion_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td) / ".scratch-mcp-edit-test"
+            work_dir.mkdir()
+            with patch.object(
+                LEGACY, "_remove_tree_in_directory",
+                side_effect=PermissionError("injected cleanup denial"),
+            ):
+                with self.assertRaisesRegex(PermissionError, "injected cleanup denial"):
+                    LEGACY._edit_cleanup({"work_dir": str(work_dir)})
+            self.assertTrue(work_dir.is_dir())
+
+    def test_project_edit_rollback_keeps_session_when_cleanup_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+                transaction_id = begun["transaction_id"]
+                work_dir = Path(LEGACY._EDIT_SESSIONS[transaction_id]["work_dir"])
+                try:
+                    with patch.object(
+                        LEGACY, "_remove_tree_in_directory",
+                        side_effect=PermissionError("injected cleanup denial"),
+                    ):
+                        with self.assertRaisesRegex(PermissionError, "injected cleanup denial"):
+                            LEGACY._impl_project_edit_impl(
+                                "rollback", transaction_id=transaction_id
+                            )
+                    self.assertIn(transaction_id, LEGACY._EDIT_SESSIONS)
+                    self.assertTrue(work_dir.is_dir())
+                finally:
+                    LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
 
     def test_strict_workspace_rejects_project_notes_symlink_escape(self) -> None:
         with tempfile.TemporaryDirectory() as td:
