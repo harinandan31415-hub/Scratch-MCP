@@ -149,6 +149,256 @@ def _same_file_identity(opened: os.stat_result, current: os.stat_result) -> bool
     )
 
 
+_WINDOWS_API_CACHE = None
+_WINDOWS_API_FAILED = False
+
+
+def _windows_api():
+    """Load the small Win32/NT API surface used for handle-relative I/O."""
+    global _WINDOWS_API_CACHE, _WINDOWS_API_FAILED
+    if os.name != "nt" or _WINDOWS_API_FAILED:
+        return None
+    if _WINDOWS_API_CACHE is not None:
+        return _WINDOWS_API_CACHE
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ntdll = ctypes.WinDLL("ntdll")
+
+        class UnicodeString(ctypes.Structure):
+            _fields_ = [
+                ("Length", ctypes.c_ushort),
+                ("MaximumLength", ctypes.c_ushort),
+                ("Buffer", wintypes.LPWSTR),
+            ]
+
+        class ObjectAttributes(ctypes.Structure):
+            _fields_ = [
+                ("Length", wintypes.ULONG),
+                ("RootDirectory", wintypes.HANDLE),
+                ("ObjectName", ctypes.POINTER(UnicodeString)),
+                ("Attributes", wintypes.ULONG),
+                ("SecurityDescriptor", ctypes.c_void_p),
+                ("SecurityQualityOfService", ctypes.c_void_p),
+            ]
+
+        class IoStatusBlock(ctypes.Structure):
+            _fields_ = [
+                ("Status", ctypes.c_void_p),
+                ("Information", ctypes.c_size_t),
+            ]
+
+        class FileAttributeTagInfo(ctypes.Structure):
+            _fields_ = [
+                ("FileAttributes", wintypes.DWORD),
+                ("ReparseTag", wintypes.DWORD),
+            ]
+
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.GetFileInformationByHandleEx.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+        ntdll.NtCreateFile.argtypes = [
+            ctypes.POINTER(wintypes.HANDLE), wintypes.ULONG,
+            ctypes.POINTER(ObjectAttributes), ctypes.POINTER(IoStatusBlock),
+            ctypes.POINTER(ctypes.c_longlong), wintypes.ULONG, wintypes.ULONG,
+            wintypes.ULONG, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG,
+        ]
+        ntdll.NtCreateFile.restype = ctypes.c_long
+        ntdll.RtlNtStatusToDosError.argtypes = [ctypes.c_long]
+        ntdll.RtlNtStatusToDosError.restype = wintypes.ULONG
+
+        _WINDOWS_API_CACHE = {
+            "ctypes": ctypes,
+            "wintypes": wintypes,
+            "kernel32": kernel32,
+            "ntdll": ntdll,
+            "UnicodeString": UnicodeString,
+            "ObjectAttributes": ObjectAttributes,
+            "IoStatusBlock": IoStatusBlock,
+            "FileAttributeTagInfo": FileAttributeTagInfo,
+        }
+        return _WINDOWS_API_CACHE
+    except (AttributeError, OSError, ImportError):
+        _WINDOWS_API_FAILED = True
+        return None
+
+
+def native_windows_handle_io_available() -> bool:
+    """Whether the native Windows handle-relative/no-follow backend is available."""
+    return _windows_api() is not None
+
+
+def _windows_close_handle(handle) -> None:
+    if handle not in (None, 0, -1):
+        api = _windows_api()
+        if api is not None:
+            api["kernel32"].CloseHandle(api["wintypes"].HANDLE(handle))
+
+
+def _windows_verify_handle(handle, *, directory: bool, display_name: str) -> None:
+    api = _windows_api()
+    if api is None:
+        raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
+    ctypes = api["ctypes"]
+    wintypes = api["wintypes"]
+    info = api["FileAttributeTagInfo"]()
+    ok = api["kernel32"].GetFileInformationByHandleEx(
+        wintypes.HANDLE(handle), 9, ctypes.byref(info), ctypes.sizeof(info)
+    )
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+    attributes = int(info.FileAttributes)
+    if attributes & 0x00000400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        raise PathPolicyError(f"Refusing a Windows reparse-point path component: {display_name}")
+    if attributes & 0x00000040:  # FILE_ATTRIBUTE_DEVICE
+        raise PathPolicyError(f"Refusing a Windows device path component: {display_name}")
+    is_directory = bool(attributes & 0x00000010)  # FILE_ATTRIBUTE_DIRECTORY
+    if is_directory != directory:
+        expected = "directory" if directory else "regular file"
+        raise PathPolicyError(f"Expected a {expected}: {display_name}")
+
+
+def _windows_raise_ntstatus(status: int, display_name: str) -> None:
+    if status >= 0:
+        return
+    api = _windows_api()
+    if api is None:
+        raise OSError(f"NtCreateFile failed for {display_name} (NTSTATUS 0x{status & 0xffffffff:08X}).")
+    signed_status = api["ctypes"].c_long(status).value
+    error_code = int(api["ntdll"].RtlNtStatusToDosError(signed_status))
+    message = f"Cannot open Windows path component {display_name!r} (NTSTATUS 0x{status & 0xffffffff:08X})."
+    raise OSError(error_code, message)
+
+
+def _windows_validate_component(name: str) -> None:
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or any(char in name for char in ("\\x00", "\\", "/", ":"))
+        or name.endswith((".", " "))
+    ):
+        raise PathPolicyError(f"Unsafe Windows path component: {name!r}")
+
+
+def _windows_open_relative_component(parent_handle, name: str, *, directory: bool):
+    """Open one child relative to a retained directory handle, without following reparse points."""
+    _windows_validate_component(name)
+    api = _windows_api()
+    if api is None:
+        raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
+    ctypes = api["ctypes"]
+    wintypes = api["wintypes"]
+
+    name_buffer = ctypes.create_unicode_buffer(name)
+    name_bytes = len(name.encode("utf-16-le"))
+    unicode_name = api["UnicodeString"](
+        name_bytes,
+        name_bytes + 2,
+        ctypes.cast(name_buffer, wintypes.LPWSTR),
+    )
+    attributes = api["ObjectAttributes"](
+        ctypes.sizeof(api["ObjectAttributes"]),
+        wintypes.HANDLE(parent_handle),
+        ctypes.pointer(unicode_name),
+        0x00000040,  # OBJ_CASE_INSENSITIVE
+        None,
+        None,
+    )
+    io_status = api["IoStatusBlock"]()
+    output_handle = wintypes.HANDLE()
+
+    desired_access = 0x00000080 | 0x00100000  # FILE_READ_ATTRIBUTES | SYNCHRONIZE
+    desired_access |= 0x00000001  # FILE_LIST_DIRECTORY / FILE_READ_DATA
+    if directory:
+        desired_access |= 0x00000020  # FILE_TRAVERSE
+    create_options = 0x00200000 | 0x00000020  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+    status = api["ntdll"].NtCreateFile(
+        ctypes.byref(output_handle),
+        desired_access,
+        ctypes.byref(attributes),
+        ctypes.byref(io_status),
+        None,
+        0,
+        0x00000001 | 0x00000002 | 0x00000004,  # SHARE_READ | SHARE_WRITE | SHARE_DELETE
+        0x00000001,  # FILE_OPEN
+        create_options,
+        None,
+        0,
+    )
+    _windows_raise_ntstatus(int(status), name)
+    handle = output_handle.value
+    try:
+        _windows_verify_handle(handle, directory=directory, display_name=name)
+        return handle
+    except Exception:
+        _windows_close_handle(handle)
+        raise
+
+
+def _windows_open_root_directory(anchor: str):
+    api = _windows_api()
+    if api is None:
+        raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
+    if not anchor or not anchor.endswith("\\\\") and not anchor.endswith("/"):
+        raise PathPolicyError(f"Expected a Windows volume or share root: {anchor!r}")
+    ctypes = api["ctypes"]
+    wintypes = api["wintypes"]
+    access = 0x00000001 | 0x00000020 | 0x00000080 | 0x00100000
+    share = 0x00000001 | 0x00000002 | 0x00000004
+    flags = 0x02000000 | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    handle = api["kernel32"].CreateFileW(anchor, access, share, None, 3, flags, None)
+    invalid = ctypes.c_void_p(-1).value
+    if handle in (None, invalid):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        _windows_verify_handle(handle, directory=True, display_name=anchor)
+        return handle
+    except Exception:
+        _windows_close_handle(handle)
+        raise
+
+
+def _windows_open_directory_handle(path: pathlib.Path):
+    """Walk a Windows absolute path one component at a time from a retained root handle."""
+    if not path.is_absolute() or not path.anchor:
+        raise PathPolicyError(f"Expected an absolute Windows directory path: {path}")
+    current = _windows_open_root_directory(path.anchor)
+    try:
+        for component in path.parts[1:]:
+            child = _windows_open_relative_component(current, component, directory=True)
+            _windows_close_handle(current)
+            current = child
+        return current
+    except Exception:
+        _windows_close_handle(current)
+        raise
+
+
+def _windows_handle_to_stream(handle, mode: str):
+    import msvcrt
+
+    if mode == "rb":
+        flags = os.O_RDONLY | os.O_BINARY
+    elif mode == "w+b":
+        flags = os.O_RDWR | os.O_BINARY
+    else:
+        raise ValueError(f"Unsupported Windows handle stream mode: {mode}")
+    descriptor = msvcrt.open_osfhandle(int(handle), flags)
+    return os.fdopen(descriptor, mode)
+
+
 @contextlib.contextmanager
 def open_authorized_file(candidate: str | os.PathLike[str]):
     """Open a regular file after authorization, resisting path-component swaps.
@@ -177,6 +427,28 @@ def open_authorized_file(candidate: str | os.PathLike[str]):
                 os.close(file_fd)
             os.close(parent_fd)
         return
+
+    if os.name == "nt":
+        if native_windows_handle_io_available():
+            parent_handle = _windows_open_directory_handle(resolved.parent)
+            file_handle = None
+            try:
+                file_handle = _windows_open_relative_component(
+                    parent_handle, resolved.name, directory=False
+                )
+                stream = _windows_handle_to_stream(file_handle, "rb")
+                file_handle = None  # ownership transferred to the file descriptor
+                with stream:
+                    yield stream
+            finally:
+                if file_handle is not None:
+                    _windows_close_handle(file_handle)
+                _windows_close_handle(parent_handle)
+            return
+        if _mode() == "strict":
+            raise PathPolicyError(
+                "Strict workspace mode on Windows requires native handle-relative no-follow I/O."
+            )
 
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
     file_fd = os.open(str(resolved), flags)
