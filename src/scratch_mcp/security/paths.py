@@ -1307,12 +1307,126 @@ def create_temporary_directory_in_directory(
         raise
 
 
+
+def rename_directory_in_directory(
+    source_parent: DirectoryAnchor,
+    source_name: str | os.PathLike[str],
+    destination_parent: DirectoryAnchor,
+    destination_name: str | os.PathLike[str],
+) -> None:
+    """Publish a staged directory entry relative to retained source/destination anchors.
+
+    POSIX uses descriptor-relative rename and verifies that the destination is
+    the same ordinary directory opened before the move. Windows renames the
+    opened source directory handle relative to the retained destination handle.
+    The operation never follows a final source or destination symlink.
+    """
+    source = _validate_child_filename(source_name)
+    destination = _validate_child_filename(destination_name)
+    if (
+        not isinstance(source_parent, DirectoryAnchor)
+        or source_parent.closed
+        or not isinstance(destination_parent, DirectoryAnchor)
+        or destination_parent.closed
+    ):
+        raise PathPolicyError("Live source and destination directory anchors are required.")
+
+    if source_parent.descriptor is not None and destination_parent.descriptor is not None:
+        flags = (
+            os.O_RDONLY
+            | os.O_DIRECTORY
+            | os.O_NOFOLLOW
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        source_fd = os.open(source, flags, dir_fd=source_parent.descriptor)
+        try:
+            opened = os.fstat(source_fd)
+            if not stat.S_ISDIR(opened.st_mode):
+                raise PathPolicyError("The staged dependency entry is not an ordinary directory.")
+            os.rename(
+                source,
+                destination,
+                src_dir_fd=source_parent.descriptor,
+                dst_dir_fd=destination_parent.descriptor,
+            )
+            destination_fd = -1
+            try:
+                destination_fd = os.open(
+                    destination, flags, dir_fd=destination_parent.descriptor
+                )
+            except OSError as exc:
+                # If a raced symlink was moved into place, remove the entry
+                # itself (unlinkat semantics), never its target.
+                try:
+                    current = os.stat(
+                        destination,
+                        dir_fd=destination_parent.descriptor,
+                        follow_symlinks=False,
+                    )
+                    if stat.S_ISLNK(current.st_mode):
+                        os.unlink(destination, dir_fd=destination_parent.descriptor)
+                except OSError:
+                    pass
+                raise PathPolicyError(
+                    "The published dependency directory changed during relative rename."
+                ) from exc
+            try:
+                current = os.fstat(destination_fd)
+                if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
+                    raise PathPolicyError(
+                        "The published dependency directory does not match the opened staging directory."
+                    )
+            finally:
+                os.close(destination_fd)
+            os.fsync(destination_parent.descriptor)
+            if source_parent.descriptor != destination_parent.descriptor:
+                os.fsync(source_parent.descriptor)
+            return
+        finally:
+            os.close(source_fd)
+
+    if (
+        os.name == "nt"
+        and source_parent.handle is not None
+        and destination_parent.handle is not None
+    ):
+        source_handle = _windows_open_relative_component(
+            source_parent.handle,
+            source,
+            directory=True,
+            writable=True,
+            allow_reparse=False,
+            deletable=True,
+        )
+        try:
+            attributes = _windows_file_attributes(source_handle, source)
+            if attributes & 0x00000400 or not attributes & 0x00000010:
+                raise PathPolicyError("The staged dependency entry is not an ordinary directory.")
+            _windows_rename_handle(
+                source_handle,
+                destination_parent.handle,
+                destination,
+                replace_if_exists=True,
+            )
+            attributes = _windows_file_attributes(source_handle, destination)
+            if attributes & 0x00000400 or not attributes & 0x00000010:
+                raise PathPolicyError("The published dependency directory is not an ordinary directory.")
+            return
+        finally:
+            _windows_close_handle(source_handle)
+
+    raise PathPolicyError(
+        "Relative directory publication requires POSIX descriptor-relative or native Windows handle-relative I/O."
+    )
+
+
 def remove_tree_in_directory(
     directory: str | os.PathLike[str],
     dirname: str | os.PathLike[str],
     *,
     anchor: DirectoryAnchor | None = None,
     missing_ok: bool = True,
+    close_anchor: bool = True,
 ) -> bool:
     """Recursively remove one child using a retained parent directory capability.
 
@@ -1323,8 +1437,9 @@ def remove_tree_in_directory(
     never traversed. Platforms without either safe backend fail closed.
 
     When an anchor is supplied by a transaction, it remains open after an
-    error so cleanup can be retried. A successful or already-missing cleanup
-    closes that anchor.
+    error so cleanup can be retried. Successful/missing cleanup closes the
+    anchor by default; callers performing multiple operations in one retained
+    directory may set close_anchor=False.
     """
     name = _validate_child_filename(dirname)
     root = _absolute_directory_path(directory)
@@ -1349,9 +1464,11 @@ def remove_tree_in_directory(
             except FileNotFoundError:
                 if not missing_ok:
                     raise
-                active_anchor.close()
+                if close_anchor:
+                    active_anchor.close()
                 return False
-            active_anchor.close()
+            if close_anchor:
+                active_anchor.close()
             return True
 
         if active_anchor.handle is not None and os.name == "nt":
@@ -1368,14 +1485,16 @@ def remove_tree_in_directory(
             except FileNotFoundError:
                 if not missing_ok:
                     raise
-                active_anchor.close()
+                if close_anchor:
+                    active_anchor.close()
                 return False
             try:
                 _windows_remove_tree_contents(root_handle)
                 _windows_mark_handle_for_delete(root_handle)
             finally:
                 _windows_close_handle(root_handle)
-            active_anchor.close()
+            if close_anchor:
+                active_anchor.close()
             return True
 
         raise PathPolicyError("No safe recursive cleanup backend is available.")

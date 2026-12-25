@@ -540,5 +540,73 @@ class WindowsPathSecurityTests(unittest.TestCase):
             )
 
 
+    def test_rename_directory_in_directory_publishes_node_modules_by_handle(self) -> None:
+        self._native_component_opener()
+        root_anchor = paths.open_directory_anchor(self.workspace, writable=True)
+        staging_name, staging_anchor = paths.create_temporary_directory_anchor(
+            root_anchor, prefix=".install-stage-"
+        )
+        modules_handle = None
+        modules_anchor = None
+        try:
+            modules_handle = paths._windows_open_relative_component(
+                staging_anchor.handle,
+                "node_modules",
+                directory=True,
+                create=True,
+                writable=True,
+            )
+            paths._windows_close_handle(modules_handle)
+            modules_handle = None
+            modules_handle = paths._windows_open_relative_component(
+                staging_anchor.handle,
+                "node_modules",
+                directory=True,
+                writable=True,
+            )
+            modules_anchor = paths.DirectoryAnchor(
+                staging_anchor.path / "node_modules",
+                handle=modules_handle,
+            )
+            modules_handle = None
+            with paths.atomic_output_file_in_directory(
+                modules_anchor, "marker.txt"
+            ) as stream:
+                stream.write(b"installed")
+            modules_anchor.close()
+            modules_anchor = None
+
+            paths.rename_directory_in_directory(
+                staging_anchor, "node_modules", root_anchor, "node_modules"
+            )
+
+            self.assertEqual(
+                (self.workspace / "node_modules" / "marker.txt").read_bytes(),
+                b"installed",
+            )
+            self.assertFalse((staging_anchor.path / "node_modules").exists())
+        finally:
+            if modules_anchor is not None:
+                modules_anchor.close()
+            if modules_handle is not None:
+                paths._windows_close_handle(modules_handle)
+            staging_anchor.close()
+            paths.remove_tree_in_directory(
+                self.workspace,
+                staging_name,
+                anchor=root_anchor,
+                missing_ok=True,
+                close_anchor=False,
+            )
+            paths.remove_tree_in_directory(
+                self.workspace,
+                "node_modules",
+                anchor=root_anchor,
+                missing_ok=True,
+                close_anchor=False,
+            )
+            root_anchor.close()
+
+
 if __name__ == "__main__":
     unittest.main()

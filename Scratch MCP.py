@@ -462,6 +462,7 @@ try:
         create_temporary_directory_in_directory as _create_temporary_directory_in_directory,
         create_temporary_directory_anchor as _create_temporary_directory_anchor,
         open_file_in_directory as _open_file_in_directory,
+        rename_directory_in_directory as _rename_directory_in_directory,
         remove_tree_in_directory as _remove_tree_in_directory,
         unlink_file_in_directory as _unlink_file_in_directory,
         exclusive_output_file as _exclusive_output_file,
@@ -496,6 +497,7 @@ except ImportError as _security_exc:
     _create_temporary_directory_in_directory = None
     _create_temporary_directory_anchor = None
     _open_file_in_directory = None
+    _rename_directory_in_directory = None
     _remove_tree_in_directory = None
     _unlink_file_in_directory = None
     _exclusive_output_file = None
@@ -4440,15 +4442,10 @@ class NodeSidecarClient:
             "npm_installed": False,
         }
         if install:
-            cwd_kwargs = _runtime_subprocess_cwd_kwargs(self.runtime_dir, anchor)
             npm = shutil.which("npm")
             if not npm:
                 raise RuntimeError("npm not found on PATH. Install Node.js 20+ first.")
 
-            # Never let npm generate package-lock.json in the live runtime root.
-            # The lockfile-only install runs in a random, mode-0700 staging
-            # directory anchored to the retained runtime-root handle. Its output
-            # is opened no-follow and atomically published over the live entry.
             lockfile_present = False
             if anchor is not None and _open_file_in_directory is not None:
                 try:
@@ -4459,40 +4456,64 @@ class NodeSidecarClient:
             else:
                 lockfile_present = lock_path.is_file()
 
+            anchored_install = bool(
+                anchor is not None
+                and _create_temporary_directory_anchor is not None
+                and _open_file_in_directory is not None
+                and _remove_tree_in_directory is not None
+                and _rename_directory_in_directory is not None
+            )
             staging_name = None
             staging_anchor = None
-            staging_fallback = None
+            staging_context = None
+            staging_path: pathlib.Path
             install_error = None
             try:
+                if anchored_install:
+                    staging_name, staging_anchor = _create_temporary_directory_anchor(
+                        anchor, prefix=".scratch-mcp-npm-install-"
+                    )
+                    staging_path = staging_anchor.path
+                    staging_cwd_kwargs = _runtime_subprocess_cwd_kwargs(
+                        staging_path, staging_anchor
+                    )
+                    with _atomic_runtime_child_stream(
+                        staging_path, "package.json", anchor=staging_anchor
+                    ) as staging_package_stream:
+                        staging_package_stream.write(package_bytes)
+                    if lockfile_present:
+                        with _open_file_in_directory(anchor, "package-lock.json") as existing_lock:
+                            with _atomic_runtime_child_stream(
+                                staging_path, "package-lock.json", anchor=staging_anchor
+                            ) as staged_lock:
+                                shutil.copyfileobj(existing_lock, staged_lock, 1024 * 1024)
+                else:
+                    # Compatibility-only fallback for platforms without native
+                    # directory anchors. Strict mode has already failed closed
+                    # while authorizing/opening the runtime root or subprocess cwd.
+                    staging_context = tempfile.TemporaryDirectory(
+                        prefix=".scratch-mcp-npm-install-", dir=str(self.runtime_dir)
+                    )
+                    staging_path = pathlib.Path(staging_context.name)
+                    (staging_path / "package.json").write_bytes(package_bytes)
+                    if lockfile_present:
+                        shutil.copyfile(lock_path, staging_path / "package-lock.json")
+                    staging_cwd_kwargs = {"cwd": str(staging_path)}
+
                 if not lockfile_present:
-                    if (
-                        anchor is not None
-                        and _create_temporary_directory_anchor is not None
-                        and _open_file_in_directory is not None
-                        and _remove_tree_in_directory is not None
-                    ):
-                        staging_name, staging_anchor = _create_temporary_directory_anchor(
-                            anchor, prefix=".scratch-mcp-npm-lock-"
+                    lock_cmd = [
+                        npm, "install", "--package-lock-only", "--ignore-scripts",
+                        "--no-audit", "--no-fund",
+                    ]
+                    lock_result = subprocess.run(
+                        lock_cmd, **staging_cwd_kwargs, capture_output=True, text=True,
+                        timeout=300, close_fds=True, shell=False,
+                    )
+                    if lock_result.returncode != 0:
+                        raise RuntimeError(
+                            f"npm lockfile generation failed:\n{lock_result.stderr[-1500:]}"
                         )
-                        with _atomic_runtime_child_stream(
-                            staging_anchor.path, "package.json", anchor=staging_anchor
-                        ) as staging_package_stream:
-                            staging_package_stream.write(package_bytes)
-                        lock_cwd_kwargs = _runtime_subprocess_cwd_kwargs(
-                            staging_anchor.path, staging_anchor
-                        )
-                        lock_cmd = [
-                            npm, "install", "--package-lock-only", "--ignore-scripts",
-                            "--no-audit", "--no-fund",
-                        ]
-                        lock_result = subprocess.run(
-                            lock_cmd, **lock_cwd_kwargs, capture_output=True, text=True,
-                            timeout=300, close_fds=True, shell=False,
-                        )
-                        if lock_result.returncode != 0:
-                            raise RuntimeError(
-                                f"npm lockfile generation failed:\\n{lock_result.stderr[-1500:]}"
-                            )
+                    if anchored_install:
                         with _open_file_in_directory(
                             staging_anchor, "package-lock.json"
                         ) as generated_lock:
@@ -4501,47 +4522,59 @@ class NodeSidecarClient:
                             ) as published_lock:
                                 shutil.copyfileobj(generated_lock, published_lock, 1024 * 1024)
                     else:
-                        # Best-effort compatibility path for non-strict platforms
-                        # without an anchored directory backend.
-                        with tempfile.TemporaryDirectory(
-                            prefix=".scratch-mcp-npm-lock-", dir=str(self.runtime_dir)
-                        ) as staging_dir:
-                            staging_path = pathlib.Path(staging_dir)
-                            (staging_path / "package.json").write_bytes(package_bytes)
-                            lock_cmd = [
-                                npm, "install", "--package-lock-only", "--ignore-scripts",
-                                "--no-audit", "--no-fund",
-                            ]
-                            lock_result = subprocess.run(
-                                lock_cmd, cwd=str(staging_path), capture_output=True, text=True,
-                                timeout=300, close_fds=True, shell=False,
-                            )
-                            if lock_result.returncode != 0:
-                                raise RuntimeError(
-                                    f"npm lockfile generation failed:\\n{lock_result.stderr[-1500:]}"
-                                )
-                            generated_lock = staging_path / "package-lock.json"
-                            if _atomic_output_file_in_directory is not None and anchor is not None:
-                                with generated_lock.open("rb") as source_stream:
-                                    with _atomic_runtime_child_stream(
-                                        self.runtime_dir, "package-lock.json", anchor=anchor
-                                    ) as published_lock:
-                                        shutil.copyfileobj(source_stream, published_lock, 1024 * 1024)
-                            else:
-                                with generated_lock.open("rb") as source_stream:
-                                    with _atomic_runtime_child_stream(
-                                        self.runtime_dir, "package-lock.json", anchor=anchor
-                                    ) as published_lock:
-                                        shutil.copyfileobj(source_stream, published_lock, 1024 * 1024)
+                        generated_lock = staging_path / "package-lock.json"
+                        with generated_lock.open("rb") as source_stream:
+                            with _atomic_runtime_child_stream(
+                                self.runtime_dir, "package-lock.json", anchor=anchor
+                            ) as published_lock:
+                                shutil.copyfileobj(source_stream, published_lock, 1024 * 1024)
                     lockfile_present = True
 
+                # npm ci now builds the complete dependency tree away from the
+                # live runtime root. Its cwd is tied to the private staging
+                # directory; it reads the staged lockfile and writes only into
+                # the staged node_modules child.
                 proc = subprocess.run(
                     [npm, "ci", "--no-audit", "--no-fund"],
-                    **cwd_kwargs, capture_output=True, text=True,
+                    **staging_cwd_kwargs, capture_output=True, text=True,
                     timeout=900, close_fds=True, shell=False,
                 )
                 if proc.returncode != 0:
-                    raise RuntimeError(f"npm ci failed:\\n{proc.stderr[-1500:]}")
+                    raise RuntimeError(f"npm ci failed:\n{proc.stderr[-1500:]}")
+                staged_modules = staging_path / "node_modules"
+                if not staged_modules.is_dir() or staged_modules.is_symlink():
+                    raise RuntimeError(
+                        "npm ci completed without producing an ordinary node_modules directory."
+                    )
+
+                if anchored_install:
+                    # Retire the old tree without following a raced child link,
+                    # then publish the completed staged directory through the
+                    # retained runtime-root handle. A reparse/symlink at the
+                    # final name causes fail-closed cleanup rather than npm
+                    # writing through it.
+                    _remove_tree_in_directory(
+                        self.runtime_dir,
+                        "node_modules",
+                        anchor=anchor,
+                        missing_ok=True,
+                        close_anchor=False,
+                    )
+                    _rename_directory_in_directory(
+                        staging_anchor,
+                        "node_modules",
+                        anchor,
+                        "node_modules",
+                    )
+                else:
+                    live_modules = self.runtime_dir / "node_modules"
+                    if live_modules.is_symlink():
+                        raise _PathPolicyError(
+                            "Refusing to replace a node_modules symlink on the compatibility fallback."
+                        )
+                    if live_modules.exists():
+                        shutil.rmtree(live_modules)
+                    os.replace(str(staged_modules), str(live_modules))
             except BaseException as exc:
                 install_error = exc
                 raise
@@ -4551,20 +4584,34 @@ class NodeSidecarClient:
                 if staging_name is not None and anchor is not None:
                     try:
                         _remove_tree_in_directory(
-                            self.runtime_dir, staging_name, anchor=anchor
+                            self.runtime_dir,
+                            staging_name,
+                            anchor=anchor,
+                            missing_ok=True,
+                            close_anchor=False,
                         )
                     except Exception as cleanup_error:
                         if install_error is None:
                             raise
                         if hasattr(install_error, "add_note"):
                             install_error.add_note(
-                                f"NPM lockfile staging cleanup also failed: {cleanup_error}"
+                                f"NPM installation staging cleanup also failed: {cleanup_error}"
                             )
                         LOG.warning(
-                            "NPM lockfile staging cleanup failed after installation error: %s",
+                            "NPM installation staging cleanup failed after installation error: %s",
                             cleanup_error,
                             exc_info=True,
                         )
+                if staging_context is not None:
+                    try:
+                        staging_context.cleanup()
+                    except Exception as cleanup_error:
+                        if install_error is None:
+                            raise
+                        if hasattr(install_error, "add_note"):
+                            install_error.add_note(
+                                f"NPM compatibility staging cleanup also failed: {cleanup_error}"
+                            )
             result["npm_installed"] = True
             result["npm_summary"] = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "ok"
             result["lockfile_present"] = lockfile_present

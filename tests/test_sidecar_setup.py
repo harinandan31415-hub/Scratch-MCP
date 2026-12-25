@@ -54,6 +54,14 @@ class SidecarSetupTests(unittest.TestCase):
                         json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
                         encoding="utf-8",
                     )
+
+                if "ci" in command:
+                    installed = Path(kwargs["cwd"]) / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
                 return subprocess.CompletedProcess(command, 0, stdout="ok\n", stderr="")
 
             def fake_which(name):
@@ -114,6 +122,14 @@ class SidecarSetupTests(unittest.TestCase):
                         json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
                         encoding="utf-8",
                     )
+
+                if "ci" in command:
+                    installed = Path(kwargs["cwd"]) / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
                 return subprocess.CompletedProcess(
                     command, 0, stdout="ok\n", stderr=""
                 )
@@ -144,10 +160,43 @@ class SidecarSetupTests(unittest.TestCase):
             self.assertEqual(len(commands), 2)
             lock_cwd = commands[0][1]["cwd"]
             ci_cwd = commands[1][1]["cwd"]
-            self.assertEqual(lock_cwd, ci_cwd)
             self.assertNotEqual(Path(lock_cwd).resolve(), runtime.resolve())
             self.assertNotEqual(Path(ci_cwd).resolve(), runtime.resolve())
 
+
+
+    def test_rename_directory_in_directory_publishes_staged_node_modules(self) -> None:
+        if os.name != "posix" or not PATHS.descriptor_relative_io_available():
+            self.skipTest("This test requires POSIX descriptor-relative directory operations")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "runtime"
+            root.mkdir()
+            root_anchor = PATHS.open_directory_anchor(root, writable=True)
+            staging_name, staging_anchor = PATHS.create_temporary_directory_anchor(
+                root_anchor, prefix=".install-stage-"
+            )
+            try:
+                staged_modules = Path(staging_anchor.path) / "node_modules"
+                (staged_modules / "scratch-vm").mkdir(parents=True)
+                marker = staged_modules / "scratch-vm" / "package.json"
+                marker.write_text('{"name":"scratch-vm"}', encoding="utf-8")
+
+                PATHS.rename_directory_in_directory(
+                    staging_anchor, "node_modules", root_anchor, "node_modules"
+                )
+
+                self.assertEqual(
+                    (root / "node_modules" / "scratch-vm" / "package.json").read_text(encoding="utf-8"),
+                    '{"name":"scratch-vm"}',
+                )
+                self.assertFalse(staged_modules.exists())
+            finally:
+                staging_anchor.close()
+                PATHS.remove_tree_in_directory(
+                    root, staging_name, anchor=root_anchor, missing_ok=True,
+                    close_anchor=False,
+                )
+                root_anchor.close()
 
     def test_npm_ci_fails_closed_on_runtime_node_modules_symlink_swap(self) -> None:
         with tempfile.TemporaryDirectory() as td:
