@@ -438,6 +438,122 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertTrue(swapped)
             self.assertTrue(external.is_file())
 
+    def test_project_notes_read_uses_authorized_handle_after_symlink_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            notes_path = project_path.with_name(
+                project_path.name + ".scratch-mcp-notes.json"
+            )
+            notes_path.write_text(
+                json.dumps({"schema": 1, "project": project_path.name, "notes": {}}),
+                encoding="utf-8",
+            )
+            external_notes = outside / "private-notes.json"
+            external_notes.write_text(
+                json.dumps({
+                    "schema": 1,
+                    "project": project_path.name,
+                    "notes": {"secret": {"value": "must-not-be-read"}},
+                }),
+                encoding="utf-8",
+            )
+
+            original_open = LEGACY._open_authorized_file
+            original_read_text = Path.read_text
+            swapped = False
+
+            def replace_notes_with_external_symlink() -> None:
+                nonlocal swapped
+                if swapped:
+                    return
+                notes_path.unlink()
+                try:
+                    notes_path.symlink_to(external_notes)
+                except (OSError, NotImplementedError) as exc:
+                    self.skipTest(f"File symlinks are unavailable: {exc}")
+                swapped = True
+
+            def racing_authorized_open(candidate):
+                if Path(candidate) == notes_path:
+                    replace_notes_with_external_symlink()
+                return original_open(candidate)
+
+            def racing_read_text(candidate, *args, **kwargs):
+                if candidate == notes_path:
+                    replace_notes_with_external_symlink()
+                return original_read_text(candidate, *args, **kwargs)
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY, "_open_authorized_file", side_effect=racing_authorized_open
+            ), patch.object(Path, "read_text", new=racing_read_text):
+                with self.assertRaises(PermissionError):
+                    LEGACY._impl_project_notes(
+                        str(project_path), "get", key="secret"
+                    )
+
+            self.assertTrue(swapped)
+            self.assertIn("must-not-be-read", external_notes.read_text(encoding="utf-8"))
+
+    def test_project_notes_write_uses_atomic_output_after_parent_directory_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            projects = workspace / "projects"
+            outside = base / "outside"
+            projects.mkdir(parents=True)
+            outside.mkdir()
+            project_path = projects / "project.sb3"
+            self._write_minimal_project(project_path)
+
+            original_atomic_output = LEGACY._atomic_output_file
+            moved = False
+            atomic_called = False
+
+            def move_project_directory_outside_workspace() -> None:
+                nonlocal moved
+                if moved:
+                    return
+                projects.rename(workspace / "projects-authorized")
+                try:
+                    projects.symlink_to(outside, target_is_directory=True)
+                except (OSError, NotImplementedError) as exc:
+                    self.skipTest(f"Directory symlinks are unavailable: {exc}")
+                moved = True
+
+            def racing_atomic_output(candidate, *args, **kwargs):
+                nonlocal atomic_called
+                atomic_called = True
+                move_project_directory_outside_workspace()
+                return original_atomic_output(candidate, *args, **kwargs)
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY, "_atomic_output_file", side_effect=racing_atomic_output
+            ):
+                with self.assertRaises(PermissionError):
+                    LEGACY._impl_project_notes(
+                        str(project_path), "set", key="race", value="must-not-escape"
+                    )
+
+            self.assertTrue(moved)
+            self.assertTrue(atomic_called)
+            self.assertFalse(
+                (outside / (project_path.name + ".scratch-mcp-notes.json")).exists()
+            )
+
     def test_strict_workspace_rejects_backup_directory_symlink_escape(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
