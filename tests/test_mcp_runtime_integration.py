@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
+import threading
 import sys
 import tempfile
 import unittest
@@ -206,6 +208,48 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     self.assertEqual((await self._inspect(client_b, "summary"))["frames"], 5)
                                     self.assertEqual((await self._inspect(client_a, "summary"))["frames"], 3)
 
+                                    # Force both authenticated requests to overlap inside BuiltinScratchVM.step.
+                                    # The ContextVar binding must resolve the VM that belongs to the current
+                                    # request even while another owner's VM call is executing concurrently.
+                                    rendezvous = threading.Barrier(2, timeout=5)
+                                    observed_sessions: list[tuple[str, str, int]] = []
+                                    original_step = LEGACY.BuiltinScratchVM.step
+
+                                    def synchronized_step(vm: Any, frames: int = 1) -> dict[str, Any]:
+                                        runtime_session = LEGACY._current_runtime_session()
+                                        if runtime_session is None or runtime_session.builtin_vm is not vm:
+                                            raise AssertionError("VM component proxy resolved outside its owning request context.")
+                                        observed_sessions.append((
+                                            runtime_session.owner_scope,
+                                            runtime_session.project_path,
+                                            id(vm),
+                                        ))
+                                        rendezvous.wait()
+                                        return original_step(vm, frames=frames)
+
+                                    with patch.object(
+                                        LEGACY.BuiltinScratchVM,
+                                        "step",
+                                        new=synchronized_step,
+                                    ):
+                                        await asyncio.gather(
+                                            self._call(
+                                                client_a, "vm_control", {"action": "step", "frames": 2}
+                                            ),
+                                            self._call(
+                                                client_b, "vm_control", {"action": "step", "frames": 4}
+                                            ),
+                                        )
+
+                                    self.assertCountEqual(
+                                        [item[0] for item in observed_sessions],
+                                        [owner_a, owner_b],
+                                    )
+                                    self.assertTrue(all(item[1] == canonical_shared for item in observed_sessions))
+                                    self.assertEqual(len({item[2] for item in observed_sessions}), 2)
+                                    self.assertEqual((await self._inspect(client_a, "summary"))["frames"], 5)
+                                    self.assertEqual((await self._inspect(client_b, "summary"))["frames"], 9)
+
                                     # Switching A to a second project must not affect B's active project.
                                     await self._load(client_a, switched_project)
                                     switched_key_a = (
@@ -228,7 +272,7 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     await self._call(
                                         client_b, "vm_control", {"action": "step", "frames": 2}
                                     )
-                                    self.assertEqual((await self._inspect(client_b, "summary"))["frames"], 7)
+                                    self.assertEqual((await self._inspect(client_b, "summary"))["frames"], 11)
                                     self.assertEqual((await self._inspect(client_a, "summary"))["frames"], 0)
 
                                 # Reconnect A using the same verified principal. Owner-scoped
