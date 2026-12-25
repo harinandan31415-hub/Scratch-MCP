@@ -29,7 +29,9 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Make automatic/manual backup names collision-resistant and verify copied bytes.
 - [x] Add focused strict-workspace, concurrent-commit, and backup-integrity regression tests.
 - [x] Harden folder-based project enumeration: reject path-bearing filename patterns, skip symlink/junction traversal, and authorize matched files beneath the selected folder.
-- [ ] Audit every path-bearing operation: source, output, import/export, backups, notes, checkpoints, temporary files, and sidecar runtime directories; close remaining TOCTOU gaps.
+- [x] Authorize checkpoint-list entries beneath the backup directory; skip symbolic links and Windows reparse-point entries.
+- [x] Run sb2gs decompilation from the authorized source project's parent; keep other external-process working directories explicitly authorized or host-owned.
+- [ ] Audit every path-bearing operation: source, output, import/export, backups, notes, checkpoints, temporary files, and sidecar runtime directories; close remaining TOCTOU gaps and move remaining direct exports to atomic output handling.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [ ] Enforce remote-extension redirect and DNS/network policy at connection time.
 - [ ] Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
