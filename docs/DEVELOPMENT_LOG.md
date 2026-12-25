@@ -170,3 +170,11 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Test-driven CI fixes narrowed native Windows DELETE access to the actual removal/rename target handles. Ordinary retained directory handles remain non-delete-sharing; atomic and exclusive temporary output handles still retain the rights required to rename or clean themselves.
 - Final validation on commit 5e85f93 passed push run 51750609831: Ubuntu ran 121 tests; Windows ran 18 native filesystem tests and 26 shared path-policy tests (5 expected skips). Compile, frozen v4 CLI/source-contract checks, legacy self-test, deterministic portable bundle build, and generated-bundle self-test passed. Earlier implementation iterations exposed and fixed Windows access-mask/share regressions and a POSIX test assertion using the old parent pathname.
 - Validation was performed by GitHub Actions; no local tests were run. This is operation-specific hardening, not an application-wide TOCTOU guarantee. Other remaining work includes runtime-root creation, npm-managed files/process cwd, connection-time extension redirect/DNS-rebinding protections, and client/project-scoped runtime sessions and transaction ownership.
+
+
+## 2026-12-25 — Transaction cleanup lifecycle coverage
+
+- Added explicit regression tests for the two remaining transaction cleanup lifecycle outcomes: a successful project save whose staging cleanup fails must still report `status=committed` with `cleanup.ok=false` and keep the finalized session for pruning; expired-session pruning must log the cleanup error and retain the session for retry.
+- Test-only commit 560ba73 added `test_project_edit_commit_reports_cleanup_pending_after_save` and `test_expired_session_pruning_retains_session_when_cleanup_fails`.
+- Push run 51751123695 and PR-synchronize run 51751129210 both passed. Ubuntu ran 123 tests; Windows passed 18 native filesystem tests and 26 shared path-policy tests (5 expected skips). Frozen v4 CLI/source-contract checks, compilation, legacy self-test, deterministic portable bundle build, and generated-bundle self-test passed.
+- Validation was performed by GitHub Actions; no local tests were run.
