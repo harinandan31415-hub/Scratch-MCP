@@ -930,15 +930,32 @@ def resolve_configured_path(candidate: str | os.PathLike[str]) -> pathlib.Path:
 
 
 def path_policy_status() -> dict[str, object]:
-    """Describe the effective policy for AI/tool diagnostics."""
+    """Describe path authorization and native filesystem I/O capabilities."""
+    if descriptor_relative_io_available():
+        io_backend = "posix_descriptor_relative"
+    elif os.name == "nt" and native_windows_handle_io_available():
+        io_backend = "windows_handle_relative"
+    else:
+        io_backend = "best_effort_path_identity"
+
     try:
         mode = _mode()
     except PathPolicyError as exc:
-        return {"mode": "invalid", "enforced": False, "configuration_error": str(exc)}
+        return {
+            "mode": "invalid",
+            "enforced": False,
+            "filesystem_io_backend": io_backend,
+            "handle_relative_io_available": io_backend != "best_effort_path_identity",
+            "configuration_error": str(exc),
+        }
     roots = _roots()
     result: dict[str, object] = {
-        "mode": mode, "enforced": mode == "strict", "configured_roots": list(roots),
+        "mode": mode,
+        "enforced": mode == "strict",
+        "configured_roots": list(roots),
         "roots_valid": None,
+        "filesystem_io_backend": io_backend,
+        "handle_relative_io_available": io_backend != "best_effort_path_identity",
     }
     if mode == "legacy":
         result["note"] = "Compatibility mode: paths are not workspace-restricted."
