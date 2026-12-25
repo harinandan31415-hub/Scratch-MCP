@@ -87,15 +87,20 @@ class PathPolicy:
 
 
 
+_DESCRIPTOR_RELATIVE_IO_AVAILABLE = (
+    os.name == "posix"
+    and hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+    and all(
+        function in os.supports_dir_fd
+        for function in (os.open, os.mkdir, os.rename, os.unlink)
+    )
+)
+
+
 def descriptor_relative_io_available() -> bool:
     """Whether this platform supports no-follow, directory-descriptor file I/O."""
-    required = (os.open, os.mkdir, os.rename, os.unlink)
-    return (
-        os.name == "posix"
-        and hasattr(os, "O_NOFOLLOW")
-        and hasattr(os, "O_DIRECTORY")
-        and all(function in os.supports_dir_fd for function in required)
-    )
+    return _DESCRIPTOR_RELATIVE_IO_AVAILABLE
 
 
 def _open_directory_fd(path: pathlib.Path, *, create: bool = False) -> int:
