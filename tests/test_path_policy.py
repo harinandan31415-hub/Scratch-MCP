@@ -33,11 +33,11 @@ class PathPolicyTests(unittest.TestCase):
     def test_accepts_existing_file_inside_workspace(self) -> None:
         target = self.workspace / "project.sb3"
         target.write_bytes(b"project")
-        self.assertEqual(self.policy.authorize("project.sb3", kind="file", must_exist=True), target)
+        self.assertEqual(self.policy.authorize("project.sb3", kind="file", must_exist=True), target.resolve())
 
     def test_accepts_new_output_path_inside_workspace(self) -> None:
         target = self.policy.authorize("exports/new-project.sb3", kind="file")
-        self.assertEqual(target, self.workspace / "exports" / "new-project.sb3")
+        self.assertEqual(target, (self.workspace / "exports" / "new-project.sb3").resolve())
         self.assertFalse(target.exists())
 
     def test_rejects_absolute_path_outside_workspace(self) -> None:
@@ -67,7 +67,7 @@ class PathPolicyTests(unittest.TestCase):
             link.symlink_to(actual)
         except (OSError, NotImplementedError):
             self.skipTest("Symlinks are unavailable in this environment")
-        self.assertEqual(self.policy.authorize(link, kind="file", must_exist=True), actual)
+        self.assertEqual(self.policy.authorize(link, kind="file", must_exist=True), actual.resolve())
 
     def test_rejects_wrong_existing_object_kind(self) -> None:
         directory = self.workspace / "folder"
@@ -108,7 +108,7 @@ class PathPolicyTests(unittest.TestCase):
         policy = PathPolicy([self.workspace, self.outside])
         outside_file = self.outside / "allowed.txt"
         outside_file.write_text("ok", encoding="utf-8")
-        self.assertEqual(policy.authorize(outside_file, must_exist=True), outside_file)
+        self.assertEqual(policy.authorize(outside_file, must_exist=True), outside_file.resolve())
 
 
     def test_environment_legacy_mode_preserves_v4_resolution(self) -> None:
@@ -116,14 +116,14 @@ class PathPolicyTests(unittest.TestCase):
         outside_file.write_text("ok", encoding="utf-8")
         with patch.dict(os.environ, {"SCRATCH_MCP_PATH_MODE": "legacy"}, clear=False):
             os.environ.pop("SCRATCH_MCP_WORKSPACE_ROOTS", None)
-            self.assertEqual(resolve_configured_path(outside_file), outside_file)
+            self.assertEqual(resolve_configured_path(outside_file), outside_file.resolve())
 
     def test_environment_strict_mode_authorizes_only_workspace(self) -> None:
         inside = self.workspace / "inside.sb3"
         inside.write_bytes(b"x")
         env = {"SCRATCH_MCP_PATH_MODE": "strict", "SCRATCH_MCP_WORKSPACE_ROOTS": str(self.workspace)}
         with patch.dict(os.environ, env, clear=False):
-            self.assertEqual(resolve_configured_path("inside.sb3"), inside)
+            self.assertEqual(resolve_configured_path("inside.sb3"), inside.resolve())
             with self.assertRaises(PathPolicyError):
                 resolve_configured_path(self.outside / "outside.sb3")
 
@@ -138,7 +138,7 @@ class PathPolicyTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=False), warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             result = resolve_configured_path(self.outside / "legacy.sb3")
-        self.assertEqual(result, self.outside / "legacy.sb3")
+        self.assertEqual(result, (self.outside / "legacy.sb3").resolve())
         self.assertTrue(caught)
 
     def test_status_reports_effective_policy(self) -> None:
