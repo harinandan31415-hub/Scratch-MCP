@@ -169,6 +169,9 @@ def build_linux_bubblewrap_command(
         "--setenv", "TMPDIR", "/tmp",
         "--setenv", "npm_config_cache", "/tmp/npm-cache",
         "--setenv", "npm_config_offline", "true",
+        # Playwright browser binaries are managed separately; do not let its
+        # install hook attempt a network download inside this offline sandbox.
+        "--setenv", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1",
         "--cap-drop", "ALL",
         "--",
         str(npm_path),

@@ -33,6 +33,49 @@ class SidecarSetupTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "exact x.y.z"):
                     client.setup(install=True)
 
+    def test_penguinmod_vm_uses_official_git_repository_and_full_commit_pin(self) -> None:
+        commit = "b57dd370602d2d7b800df7811f8144154e372141"
+        with tempfile.TemporaryDirectory() as td:
+            client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
+            with patch.dict(
+                "os.environ",
+                {"SCRATCH_MCP_PENGUINMOD_VM_GIT_REF": commit},
+                clear=False,
+            ):
+                result = client.setup(
+                    install=False,
+                    include_penguinmod=True,
+                    include_packager=False,
+                )
+
+            expected = (
+                "git+https://github.com/PenguinMod/PenguinMod-Vm.git#"
+                + commit
+            )
+            self.assertEqual(result["dependencies"]["penguinmod-vm"], expected)
+            package = json.loads(
+                (Path(result["runtime_dir"]) / "package.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(package["dependencies"]["penguinmod-vm"], expected)
+
+    def test_penguinmod_vm_rejects_a_moving_branch_or_short_commit(self) -> None:
+        for ref in ("develop", "b57dd370602d", "not-a-commit"):
+            with self.subTest(ref=ref), tempfile.TemporaryDirectory() as td:
+                client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
+                with patch.dict(
+                    "os.environ",
+                    {"SCRATCH_MCP_PENGUINMOD_VM_GIT_REF": ref},
+                    clear=False,
+                ):
+                    with self.assertRaisesRegex(ValueError, "40-character commit SHA"):
+                        client.setup(
+                            install=False,
+                            include_penguinmod=True,
+                            include_packager=False,
+                        )
+
     def test_install_generates_lock_and_uses_npm_ci(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             runtime = Path(td) / "runtime"
@@ -181,16 +224,22 @@ class SidecarSetupTests(unittest.TestCase):
             env = {
                 "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
                 "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+                "SCRATCH_MCP_PENGUINMOD_VM_GIT_REF": "b57dd370602d2d7b800df7811f8144154e372141",
                 "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "1",
                 "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX": "bubblewrap",
             }
             with patch.dict("os.environ", env, clear=False), patch.object(
                 LEGACY.shutil, "which", side_effect=fake_which
             ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
-                result = client.setup(install=True)
+                result = client.setup(install=True, include_penguinmod=True)
 
             self.assertTrue(result["npm_lifecycle_scripts_enabled"])
             self.assertTrue(result["npm_lifecycle_scripts_sandboxed"])
+            self.assertEqual(
+                result["dependencies"]["penguinmod-vm"],
+                "git+https://github.com/PenguinMod/PenguinMod-Vm.git#"
+                "b57dd370602d2d7b800df7811f8144154e372141",
+            )
             self.assertEqual(
                 result["npm_lifecycle_scripts_sandbox_policy"],
                 "linux_bubblewrap_network_isolated",

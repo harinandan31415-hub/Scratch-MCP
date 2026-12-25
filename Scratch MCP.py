@@ -4450,14 +4450,27 @@ class NodeSidecarClient:
             sidecar_stream.write(_NODE_SIDECAR_JS.encode("utf-8"))
         version_env = {
             "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
-            "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_VERSION",
+            "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_GIT_REF",
             "@turbowarp/packager": "SCRATCH_MCP_PACKAGER_VERSION",
             "@turbowarp/scaffolding": "SCRATCH_MCP_SCAFFOLDING_VERSION",
             "playwright": "SCRATCH_MCP_PLAYWRIGHT_VERSION",
         }
 
         def _dep_version(package: str) -> str:
-            return os.environ.get(version_env[package], "latest").strip() or "latest"
+            configured = os.environ.get(version_env[package], "").strip()
+            if package == "penguinmod-vm":
+                if not configured:
+                    return "latest"
+                if not re.fullmatch(r"[0-9a-fA-F]{40}", configured):
+                    raise ValueError(
+                        "PenguinMod VM must be pinned to a full 40-character "
+                        "commit SHA. Set SCRATCH_MCP_PENGUINMOD_VM_GIT_REF."
+                    )
+                return (
+                    "git+https://github.com/PenguinMod/PenguinMod-Vm.git#"
+                    + configured.lower()
+                )
+            return configured or "latest"
 
         deps: dict[str, str] = {"scratch-vm": _dep_version("scratch-vm")}
         if include_penguinmod:
@@ -4469,9 +4482,19 @@ class NodeSidecarClient:
             deps["playwright"] = _dep_version("playwright")
 
         if install:
+            semver_pin = r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?"
+
+            def _is_exact_dependency_pin(name: str, version: str) -> bool:
+                if name == "penguinmod-vm":
+                    return bool(re.fullmatch(
+                        r"git\+https://github[.]com/PenguinMod/PenguinMod-Vm[.]git#[0-9a-f]{40}",
+                        version,
+                    ))
+                return bool(re.fullmatch(semver_pin, version))
+
             unpinned = {
                 name: version for name, version in deps.items()
-                if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?", version)
+                if not _is_exact_dependency_pin(name, version)
             }
             if unpinned:
                 required = ", ".join(f"{name}={version_env[name]}" for name in unpinned)
