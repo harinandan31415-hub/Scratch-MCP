@@ -31,7 +31,10 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Harden folder-based project enumeration: reject path-bearing filename patterns, skip symlink/junction traversal, and authorize matched files beneath the selected folder.
 - [x] Authorize checkpoint-list entries beneath the backup directory; skip symbolic links and Windows reparse-point entries.
 - [x] Run sb2gs decompilation from the authorized source project's parent; keep other external-process working directories explicitly authorized or host-owned.
-- [ ] Audit every path-bearing operation: source, output, import/export, backups, notes, checkpoints, temporary files, and sidecar runtime directories; close remaining TOCTOU gaps and move remaining direct exports to atomic output handling.
+- [x] Add descriptor-relative, no-follow archive reads; same-directory atomic ProjectStore publication; and exclusive, SHA-256-verified backup creation on supported POSIX platforms.
+- [x] Add path-swap regressions for ProjectStore load/save and direct descriptor-relative open/output helpers.
+- [ ] Complete the remaining import/export and direct-output audit; move remaining exporters to the shared atomic-output helper.
+- [ ] Implement native Windows handle-relative/reparse-point protection. The non-POSIX identity-check fallback is not a complete TOCTOU defense.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [ ] Enforce remote-extension redirect and DNS/network policy at connection time.
 - [ ] Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
