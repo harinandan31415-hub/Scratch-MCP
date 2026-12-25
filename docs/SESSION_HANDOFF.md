@@ -10,7 +10,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next. Latest filesystem implementation commit: 93131c4e9c7c1750d84fa9b71fae36fed34b6589eeb62732ec4a5ef8ae67016c (subsequent documentation commits update this branch).
+- Current working branch: v5-next. Latest filesystem implementation commit: 8220d1e1c66032c4457f7cf899ec1a524af560d77e62ec11d94dd02429540be0 (subsequent documentation commits update this branch).
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
@@ -38,6 +38,8 @@ The modular Python package is canonical. The historic single-file implementation
 - The existing compatibility interface has 59 tools and 7 resources.
 - Ten Python files exist under src/scratch_mcp/, but the whole application has not yet been migrated to the package.
 - Existing extracted areas include archive/path/URL security, project indexing, pseudocode rendering, semantic diffing, and similarity.
+- The import/export follow-up routes `.sprite3`, project-report, stage-SVG, extracted-asset, and generated-WAV exports through the shared atomic-output stream. `.sprite3` output is CRC-checked before publication.
+- `.sprite3` imports and costume/sound/font source-file imports now consume authorized open handles. This closes the tested final-component symlink swap on supported POSIX systems; the non-POSIX fallback remains best-effort.
 - The v5 regression workflow builds and tests an optional portable bundle. This must not remain an architectural requirement.
 
 ## Completed reliability and security findings
@@ -55,11 +57,12 @@ The modular Python package is canonical. The historic single-file implementation
 - On non-POSIX systems the helpers reauthorize and compare the opened file identity, but this is a best-effort fallback and does not fully eliminate ancestor-directory/reparse-point races. Native Windows handle-relative/reparse-point protection remains open.
 - The Python 3.11 Windows reparse-point fallback is covered by a mocked lstat result carrying FILE_ATTRIBUTE_REPARSE_POINT, so this branch is tested in the Linux CI environment too.
 - Folder scans now reject path separators, absolute/drive-qualified patterns, and `.`/`..`; recursively walk only ordinary child directories; skip symlinked files/directories and junctions; and authorize matched files beneath the selected root. Both push and PR Actions runs passed after the fix.
-- Latest confirmed filesystem validation: PR-synchronize run 51734506623 passed 102 unit tests plus the v4 CLI/source contract, legacy self-test, deterministic portable bundle build, and generated bundle self-test. The matching push run 51734499513 was pending when last checked. Validation was performed by GitHub Actions; no local checkout was available.
+- Latest confirmed filesystem validation after the import/export stream audit: push run 51736209395 and PR-synchronize run 51736215345 both passed 104 unit tests, frozen v4 CLI/source-contract checks, the legacy self-test, deterministic bundle generation, and generated-bundle self-test. Validation was performed by GitHub Actions; no local test execution was performed.
 
 ## Remaining engineering concerns
 
-1. Finish the remaining import/export and direct-output audit; route remaining exports through the shared atomic-output helper and add per-tool regression coverage.
+1. Implement native Windows handle-relative and reparse-point protections. The non-POSIX identity-check fallback does not fully eliminate ancestor-directory or reparse-point races; do not claim cross-platform TOCTOU coverage until native Windows behavior is implemented and tested.
+2. Continue auditing remaining direct writes outside user-facing exporters, especially notes and runtime-managed setup files, and add platform-specific race tests.
 2. Implement native Windows handle-relative/no-follow operations. The current non-POSIX identity-check fallback is not a complete defense against parent-directory/reparse-point races.
 3. Enforce extension redirect and DNS/network policy at connection time. Current host trust approves exact starting URLs but does not fully prevent redirects or DNS rebinding during real extension fetches.
 4. Runtime state is process-global (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE). Multi-client HTTP use needs client/project-scoped sessions and transaction ownership.
@@ -67,8 +70,8 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Next task order
 
-1. Finish the remaining path audit, including import/export, external-process working directories, and TOCTOU boundaries.
-2. Add connection-time redirect and DNS-rebinding protection for real extension fetches.
+1. Implement native Windows handle-relative/no-follow filesystem operations and reparse-point protections, with native Windows CI coverage.
+2. Continue the remaining direct-write audit outside user-facing exports, then enforce redirect and DNS-rebinding protections at the actual extension connection boundary.
 3. Design client/project-scoped runtime sessions and transaction ownership.
 4. Extract project persistence and editing services into src/scratch_mcp/ with compatibility wrappers and parity tests.
 5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and continue complete editor-parity coverage.
