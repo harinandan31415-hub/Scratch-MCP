@@ -70,6 +70,7 @@ class SidecarSetupTests(unittest.TestCase):
             env = {
                 "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
                 "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+                "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "",
             }
             with patch.dict("os.environ", env, clear=False), patch.object(
                 LEGACY.shutil, "which", side_effect=fake_which
@@ -79,9 +80,12 @@ class SidecarSetupTests(unittest.TestCase):
             self.assertTrue(result["npm_installed"])
             self.assertTrue(result["lockfile_present"])
             self.assertTrue(result["reproducible"])
+            self.assertFalse(result["npm_lifecycle_scripts_enabled"])
+            self.assertEqual(result["npm_lifecycle_scripts_policy"], "disabled_by_default")
             self.assertEqual(len(commands), 2)
             self.assertIn("--package-lock-only", commands[0])
             self.assertIn("ci", commands[1])
+            self.assertIn("--ignore-scripts", commands[1])
             package = json.loads((runtime / "package.json").read_text(encoding="utf-8"))
             self.assertEqual(package["dependencies"]["scratch-vm"], "1.2.3")
             self.assertEqual(package["dependencies"]["@turbowarp/packager"], "2.3.4")
@@ -89,6 +93,46 @@ class SidecarSetupTests(unittest.TestCase):
 
 
 
+
+    def test_host_opt_in_enables_npm_lifecycle_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td) / "runtime"
+            client = LEGACY.NodeSidecarClient(str(runtime))
+            commands: list[list[str]] = []
+
+            def fake_run(command, **kwargs):
+                commands.append(list(command))
+                if "--package-lock-only" in command:
+                    (Path(kwargs["cwd"]) / "package-lock.json").write_text(
+                        json.dumps({"lockfileVersion": 3, "packages": {}}),
+                        encoding="utf-8",
+                    )
+                elif "ci" in command:
+                    installed = Path(kwargs["cwd"]) / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
+                return subprocess.CompletedProcess(command, 0, stdout="ok\\n", stderr="")
+
+            def fake_which(name):
+                return f"/fake/{name}" if name in {"npm", "node"} else None
+
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+                "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "1",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.shutil, "which", side_effect=fake_which
+            ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
+                result = client.setup(install=True)
+
+            self.assertTrue(result["npm_lifecycle_scripts_enabled"])
+            self.assertEqual(result["npm_lifecycle_scripts_policy"], "host_opt_in")
+            ci_command = next(command for command in commands if "ci" in command)
+            self.assertNotIn("--ignore-scripts", ci_command)
     def test_npm_lockfile_generation_cannot_follow_runtime_child_symlink_swap(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
