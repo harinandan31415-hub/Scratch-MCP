@@ -1,9 +1,12 @@
 """Workspace-rooted filesystem path authorization and compatibility modes."""
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
+import secrets
 import stat
+import tempfile
 import warnings
 from collections.abc import Iterable
 from functools import lru_cache
@@ -81,6 +84,193 @@ class PathPolicy:
             if kind == "directory" and not stat.S_ISDIR(mode):
                 raise PathPolicyError(f"Expected a directory: {resolved}")
         return resolved
+
+
+
+def descriptor_relative_io_available() -> bool:
+    """Whether this platform supports no-follow, directory-descriptor file I/O."""
+    required = (os.open, os.mkdir, os.rename, os.unlink)
+    return (
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and all(function in os.supports_dir_fd for function in required)
+    )
+
+
+def _open_directory_fd(path: pathlib.Path, *, create: bool = False) -> int:
+    """Open an absolute directory by walking each component without following links."""
+    if not descriptor_relative_io_available():
+        raise NotImplementedError("Descriptor-relative filesystem operations are unavailable.")
+    if not path.is_absolute():
+        raise PathPolicyError(f"Expected an absolute directory path: {path}")
+    flags = (
+        os.O_RDONLY
+        | os.O_DIRECTORY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    descriptor = os.open(path.anchor, flags)
+    try:
+        for component in path.parts[1:]:
+            if component in ("", ".", ".."):
+                raise PathPolicyError(f"Unsafe directory component in {path}")
+            try:
+                child = os.open(component, flags, dir_fd=descriptor)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(component, 0o777, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+                child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        return descriptor
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def _same_file_identity(opened: os.stat_result, current: os.stat_result) -> bool:
+    """Compare identities rather than trusting a second pathname lookup."""
+    if opened.st_ino and current.st_ino:
+        return opened.st_dev == current.st_dev and opened.st_ino == current.st_ino
+    return (
+        opened.st_dev == current.st_dev
+        and opened.st_size == current.st_size
+        and getattr(opened, "st_mtime_ns", None) == getattr(current, "st_mtime_ns", None)
+    )
+
+
+@contextlib.contextmanager
+def open_authorized_file(candidate: str | os.PathLike[str]):
+    """Open a regular file after authorization, resisting path-component swaps.
+
+    POSIX uses descriptor-relative traversal with O_NOFOLLOW on every directory
+    component and the final file. Other platforms re-authorize and compare the
+    opened handle's identity after opening; that fallback is best-effort and is
+    not a substitute for native handle-relative no-follow operations.
+    """
+    resolved = resolve_configured_path(candidate)
+    if descriptor_relative_io_available():
+        parent_fd = _open_directory_fd(resolved.parent)
+        file_fd = -1
+        try:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+            file_fd = os.open(resolved.name, flags, dir_fd=parent_fd)
+            metadata = os.fstat(file_fd)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise PathPolicyError(f"Expected a regular file: {resolved}")
+            stream = os.fdopen(file_fd, "rb")
+            file_fd = -1
+            with stream:
+                yield stream
+        finally:
+            if file_fd >= 0:
+                os.close(file_fd)
+            os.close(parent_fd)
+        return
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    file_fd = os.open(str(resolved), flags)
+    try:
+        opened = os.fstat(file_fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise PathPolicyError(f"Expected a regular file: {resolved}")
+        current_path = resolve_configured_path(candidate)
+        current = current_path.stat()
+        if not _same_file_identity(opened, current):
+            raise PathPolicyError(f"File changed during authorization: {resolved}")
+        stream = os.fdopen(file_fd, "rb")
+        file_fd = -1
+        with stream:
+            yield stream
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+
+
+@contextlib.contextmanager
+def atomic_output_file(
+    candidate: str | os.PathLike[str],
+    *,
+    create_parents: bool = True,
+    mode: int = 0o600,
+):
+    """Write a same-directory temporary file and atomically publish it.
+
+    On POSIX, both temporary creation and rename are relative to an already
+    opened, no-follow parent-directory descriptor. The fallback re-authorizes
+    the destination and parent immediately before replacement.
+    """
+    resolved = resolve_configured_path(candidate)
+    if descriptor_relative_io_available():
+        parent_fd = _open_directory_fd(resolved.parent, create=create_parents)
+        temporary_name = f".{resolved.name}.{secrets.token_hex(16)}.tmp"
+        flags = (
+            os.O_RDWR
+            | os.O_CREAT
+            | os.O_EXCL
+            | os.O_NOFOLLOW
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        file_fd = -1
+        stream = None
+        try:
+            file_fd = os.open(temporary_name, flags, mode, dir_fd=parent_fd)
+            stream = os.fdopen(file_fd, "w+b")
+            file_fd = -1
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            stream = None
+            os.rename(
+                temporary_name,
+                resolved.name,
+                src_dir_fd=parent_fd,
+                dst_dir_fd=parent_fd,
+            )
+            os.fsync(parent_fd)
+        except Exception:
+            if stream is not None:
+                stream.close()
+            if file_fd >= 0:
+                os.close(file_fd)
+            try:
+                os.unlink(temporary_name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+            raise
+        finally:
+            os.close(parent_fd)
+        return
+
+    if create_parents:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+    elif not resolved.parent.is_dir():
+        raise FileNotFoundError(resolved.parent)
+    fd, temporary_path = tempfile.mkstemp(
+        prefix=f".{resolved.name}.",
+        suffix=".tmp",
+        dir=str(resolved.parent),
+    )
+    temporary = pathlib.Path(temporary_path)
+    try:
+        with os.fdopen(fd, "w+b") as stream:
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        current = resolve_configured_path(candidate)
+        current_parent = resolve_configured_path(resolved.parent)
+        if current != resolved or current_parent != resolved.parent:
+            raise PathPolicyError(f"Output path changed during write: {resolved}")
+        os.replace(temporary, resolved)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _mode() -> str:
