@@ -651,11 +651,6 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertTrue(swapped)
             self.assertEqual(outside_project.read_bytes(), outside_before)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_sprite3_export_failure_preserves_existing_destination(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             workspace = Path(td) / "workspace"
@@ -775,7 +770,6 @@ if __name__ == "__main__":
                 [target["name"] for target in imported["targets"]],
                 ["Stage"],
             )
-
 
 if __name__ == "__main__":
     unittest.main()
