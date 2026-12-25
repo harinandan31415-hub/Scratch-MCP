@@ -52,3 +52,13 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - A description-only edit to vm_load and vm_screenshot changed the frozen v4 tool-contract metadata and was caught by test_v4_source_contracts_match_frozen_baseline on commit 92914c6.
 - Restored both original tool descriptions; security behavior remains enforced in the service implementation and documented in SECURITY_MODEL.md.
 - Corrected commit 362645 passed push run 51731493572 and PR-synchronize run 51731501313. The v4 contract test, 92 unit tests, legacy self-test, deterministic bundle build, and generated bundle self-test all passed.
+
+
+## 2026-12-25 — Folder-scan workspace containment
+
+- Audited path-bearing code in the legacy server, including project archive load/save, sprite3 import/export, project report/clean/autofix outputs, costume/sound/font source-file imports, asset/WAV/SVG exports, notes/checkpoints, transaction staging, and subprocess working directories.
+- Found a concrete enumeration boundary defect in batch diff and both similarity paths: recursive globbing could follow a symlinked directory outside the selected folder, while a model-controlled pattern such as `../outside/*.sb3` could escape the selected folder. Strict path policy blocked some later file loads, but did not prevent enumeration and disclosure of external filenames/paths.
+- Test-first commit 4ddc273 added two strict-workspace regression tests. GitHub Actions push run 51732432126 ran 94 tests and failed exactly those two tests, reproducing the traversal-pattern and symlink-directory cases.
+- Fix commit 19e8931 introduced a shared authorized folder scanner for batch diff and legacy/modular similarity. Patterns are filename-only; recursive traversal prunes symlinks and junctions; every matched file is canonicalized, checked to remain beneath the selected root, authorized, and verified as a regular file before it is returned to callers.
+- Push run 51732535882 and PR-synchronize run 51732541743 passed the complete GitHub Actions regression workflow, including compile, frozen v4 CLI/source-contract checks, unit tests, legacy self-test, deterministic bundle build, and bundle self-test.
+- The broader audit is not complete. Direct export helpers still include some in-place destination writes; canonicalize-then-open/replace TOCTOU races require a stronger descriptor-relative design. No local checkout was available, so validation was performed only by GitHub Actions.
