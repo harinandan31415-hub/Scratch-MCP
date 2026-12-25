@@ -64,6 +64,10 @@ class SidecarSetupTests(unittest.TestCase):
             )
             self.assertEqual(package["dependencies"]["penguinmod-vm"], expected)
             self.assertEqual(package["dependencies"]["linkedom"], "0.18.15")
+            generated_sidecar = (
+                Path(result["runtime_dir"]) / "sidecar.js"
+            ).read_text(encoding="utf-8")
+            self.assertIn("globalThis.DOMParser = DOMParser", generated_sidecar)
 
     def test_penguinmod_vm_rejects_a_moving_branch_or_short_commit(self) -> None:
         for ref in ("develop", "b57dd370602d", "not-a-commit"):

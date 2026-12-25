@@ -115,9 +115,16 @@ assert.equal(
   1,
   'the DOMParser XML document must support the selectors used by PenguinMod'
 );
+const parsedValue = xmlDocument.querySelector('[type="test"] > value');
+assert.equal(parsedValue.getAttribute('name'), 'ARG');
+assert.equal(parsedValue.getElementsByTagName('shadow').length, 1);
 globalThis.DOMParser = DOMParser;
 const ScratchVM = require('scratch-vm');
 const PenguinModVM = require('penguinmod-vm');
+const scratchVmInstance = new ScratchVM();
+const penguinmodVmInstance = new PenguinModVM();
+assert.ok(scratchVmInstance.runtime, 'Scratch VM must instantiate');
+assert.ok(penguinmodVmInstance.runtime, 'PenguinMod VM must instantiate');
 const packager = require('@turbowarp/packager');
 const playwright = require('playwright');
 const scaffolding = require.resolve('@turbowarp/scaffolding/dist/scaffolding-min.js');
