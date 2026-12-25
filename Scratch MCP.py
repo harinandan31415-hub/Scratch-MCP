@@ -4804,6 +4804,13 @@ class RuntimeSession:
         self.node_sidecar.close()
 
 
+def _normalize_runtime_owner_scope(owner_scope: str) -> str:
+    """Validate an internal, trusted owner scope before using it as a registry key."""
+    if not isinstance(owner_scope, str) or not owner_scope or len(owner_scope) > 512:
+        raise ValueError("Invalid internal runtime owner scope.")
+    return owner_scope
+
+
 _RUNTIME_SESSIONS_LOCK = threading.RLock()
 _RUNTIME_SESSIONS: dict[tuple[str, Optional[str]], RuntimeSession] = {}
 _ACTIVE_RUNTIME_PROJECTS: dict[str, str] = {}
@@ -4874,7 +4881,7 @@ def _get_runtime_session(
     owner_scope: str,
     project_path: Optional[str],
 ) -> RuntimeSession:
-    owner = _normalize_transaction_owner_scope(owner_scope)
+    owner = _normalize_runtime_owner_scope(owner_scope)
     canonical_path = _canonical_runtime_project_path(project_path)
     key = (owner, canonical_path)
     _prune_runtime_sessions()
@@ -4906,7 +4913,7 @@ def _activate_runtime_session(session: RuntimeSession) -> None:
 
 
 def _get_active_runtime_session(owner_scope: str) -> RuntimeSession:
-    owner = _normalize_transaction_owner_scope(owner_scope)
+    owner = _normalize_runtime_owner_scope(owner_scope)
     _prune_runtime_sessions()
     with _RUNTIME_SESSIONS_LOCK:
         project_path = _ACTIVE_RUNTIME_PROJECTS.get(owner)
@@ -4930,7 +4937,7 @@ def _discard_runtime_session(
     owner_scope: str,
     project_path: Optional[str],
 ) -> None:
-    owner = _normalize_transaction_owner_scope(owner_scope)
+    owner = _normalize_runtime_owner_scope(owner_scope)
     canonical_path = _canonical_runtime_project_path(project_path)
     key = (owner, canonical_path)
     with _RUNTIME_SESSIONS_LOCK:
