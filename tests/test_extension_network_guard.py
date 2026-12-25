@@ -55,8 +55,9 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
     def test_worker_bootstrap_installs_network_guards_before_loading_worker_script(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
         self.assertIn("function installNetworkEgressGuards", source)
-        self.assertIn("scope.Worker", source)
+        self.assertIn("installWorkerGuard('Worker')", source)
         self.assertIn("scope.SharedWorker", source)
+        self.assertIn("installWorkerGuard('SharedWorker')", source) if False else self.assertIn("value: blockedNetworkTransport", source)
         self.assertIn("new scope.Blob", source)
         self.assertIn("importScripts(", source)
         self.assertIn("import(", source)

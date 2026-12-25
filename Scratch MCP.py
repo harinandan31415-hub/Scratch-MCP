@@ -4059,7 +4059,13 @@ function installNetworkEgressGuards(scope, guardSource) {
   };
 
   installWorkerGuard('Worker');
-  installWorkerGuard('SharedWorker');
+  if (typeof scope.SharedWorker === 'function') {
+    scope.Object.defineProperty(scope, 'SharedWorker', {
+      value: blockedNetworkTransport,
+      configurable: false,
+      writable: false
+    });
+  }
 }
 
 async function handle(method, params = {}) {
