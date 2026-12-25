@@ -147,6 +147,16 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(status["mode"], "strict")
         self.assertTrue(status["enforced"])
         self.assertTrue(status["roots_valid"])
+        self.assertEqual(
+            status["filesystem_io_backend"],
+            "posix_descriptor_relative"
+            if descriptor_relative_io_available()
+            else "best_effort_path_identity",
+        )
+        self.assertEqual(
+            status["handle_relative_io_available"],
+            descriptor_relative_io_available(),
+        )
 
 
 
