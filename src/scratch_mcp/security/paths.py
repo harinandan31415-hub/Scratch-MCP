@@ -309,6 +309,8 @@ def exclusive_output_file(
             yield stream
             stream.flush()
             os.fsync(stream.fileno())
+            stream.close()
+            stream = None
         except Exception:
             if stream is not None:
                 stream.close()
