@@ -85,7 +85,8 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("scope.Object.defineProperty(prototype, 'constructor'", source)
         self.assertIn("scope.Object.defineProperty(scope, 'Worker'", source)
         self.assertIn("scope.Object.defineProperty(scope.Worker.prototype, 'constructor'", source)
-        self.assertIn("scope.Object.defineProperty(scope.SharedWorker.prototype, 'constructor'", source)
+        self.assertIn("const sharedWorkerPrototype = scope.SharedWorker.prototype", source)
+        self.assertIn("scope.Object.defineProperty(sharedWorkerPrototype, 'constructor'", source)
         self.assertIn("scope.Object.defineProperty(scope, 'SharedWorker'", source)
 
     def test_global_worker_constructor_cannot_be_reassigned_after_guard_install(self) -> None:
