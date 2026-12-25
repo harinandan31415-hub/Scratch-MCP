@@ -457,7 +457,12 @@ try:
         path_policy_status as _path_policy_status,
         resolve_configured_path as _resolve_configured_path,
     )
-    from scratch_mcp.security.urls import validate_extension_url as _validate_extension_url
+    from scratch_mcp.security.urls import (
+        ExtensionTrustError as _ExtensionTrustError,
+        configured_trusted_extension_urls as _configured_trusted_extension_urls,
+        require_trusted_extension_url as _require_trusted_extension_url,
+        validate_extension_url as _validate_extension_url,
+    )
     _V5_SECURITY_AVAILABLE = True
     _V5_SECURITY_IMPORT_ERROR = None
 except ImportError as _security_exc:
@@ -471,6 +476,9 @@ except ImportError as _security_exc:
     _path_policy_status = None
     _resolve_configured_path = None
     _validate_extension_url = None
+    _ExtensionTrustError = PermissionError
+    _configured_trusted_extension_urls = None
+    _require_trusted_extension_url = None
 
 
 
@@ -512,6 +520,39 @@ def ensure_file_path(path: str) -> pathlib.Path:
     if mode == "warn":
         LOG.warning("Workspace policy module unavailable; falling back to legacy path resolution.")
     return pathlib.Path(path).expanduser().resolve()
+
+
+def _trusted_extension_urls_for_project(
+    project_data: dict[str, Any],
+    *,
+    requested_urls: Optional[list[str]] = None,
+    enable_remote: bool = False,
+) -> list[str]:
+    """Select only project URLs explicitly trusted by the host, never by model input."""
+    if not enable_remote:
+        return []
+    if _configured_trusted_extension_urls is None or _require_trusted_extension_url is None:
+        raise PermissionError(
+            "Host-controlled extension trust requires the v5 security package."
+        )
+    trusted = _configured_trusted_extension_urls()
+    requested = (
+        {_require_trusted_extension_url(url) for url in requested_urls}
+        if requested_urls is not None else None
+    )
+    if requested is not None:
+        requested &= trusted
+
+    project_urls: set[str] = set()
+    values = (project_data.get("extensionURLs") or {}).values()
+    for raw_url in values:
+        try:
+            validated = _validate_extension_url(raw_url) if _validate_extension_url else None
+        except (ValueError, TypeError):
+            continue
+        if validated and validated in trusted and (requested is None or validated in requested):
+            project_urls.add(validated)
+    return sorted(project_urls)
 
 
 def _parse_json_or_obj(value: Any, label: str = "JSON") -> Any:
@@ -6045,11 +6086,14 @@ def _impl_extension_manage(
             raise ValueError("'extension_id' required.")
         if extension_url:
             if not allow_unsandboxed:
-                raise ValueError("Custom URL extensions execute arbitrary JS in TurboWarp/PenguinMod. Pass allow_unsandboxed=True to explicitly register it.")
-            if _validate_extension_url is not None:
-                extension_url = _validate_extension_url(extension_url)
-            elif not extension_url.startswith(("https://", "http://", "data:")):
-                raise ValueError("extension_url must start with https://, http://, or data:.")
+                raise ValueError(
+                    "Custom URL extensions execute arbitrary JavaScript. "
+                    "Pass allow_unsandboxed=True to express intent, and configure "
+                    "the exact URL in the host-owned SCRATCH_MCP_TRUSTED_EXTENSION_URLS policy."
+                )
+            if _require_trusted_extension_url is None:
+                raise PermissionError("Custom extension registration requires the v5 host trust policy.")
+            extension_url = _require_trusted_extension_url(extension_url)
             urls[extension_id] = extension_url
         if extension_id not in exts:
             exts.append(extension_id)
@@ -8320,8 +8364,8 @@ def _edit_apply_one(staged_path: str, action: dict[str, Any]) -> dict[str, Any]:
     if op == "runtime_config":
         return _impl_runtime_config(staged_path, **params)
     if op == "extension_manage":
-        if params.get("allow_unsandboxed") and not params.get("approved_by_user"):
-            raise ValueError("Unsandboxed extensions require approved_by_user=true in the action params.")
+        # Legacy field retained for input compatibility only; a model-supplied
+        # approved_by_user boolean is not an authorization decision.
         params.pop("approved_by_user", None)
         return _impl_extension_manage(staged_path, **params)
     raise ValueError(f"Unsupported transactional edit op '{op}'. Allowed: rename, block_patch, target_manage, state_manage, comment_manage, blocks_layout, autofix, custom_block_add, costume_manage, sound_manage, costume_svg_edit, sound_wav_process, runtime_config, extension_manage.")
@@ -9229,14 +9273,18 @@ def build_server() -> Any:
             ACTIVE_VM_ENGINE = "builtin"
             return BUILTIN_VM.load(path)
         ACTIVE_VM_ENGINE = use_engine
-        validated_urls = allowed_extension_urls or []
-        if _validate_extension_url is not None:
-            validated_urls = [_validate_extension_url(url) for url in validated_urls]
+        project_path = ensure_file_path(path)
+        project_data, _, _ = _load_project_json_cached(str(project_path))
+        trusted_urls = _trusted_extension_urls_for_project(
+            project_data,
+            requested_urls=allowed_extension_urls,
+            enable_remote=allow_remote_extensions,
+        )
         return NODE_SIDECAR.call("load", {
-            "path": str(ensure_file_path(path)),
+            "path": str(project_path),
             "engine": use_engine,
-            "allowRemoteExtensions": allow_remote_extensions,
-            "allowedExtensionUrls": validated_urls,
+            "allowRemoteExtensions": False,
+            "allowedExtensionUrls": trusted_urls,
         })
 
     @mcp.tool()
@@ -9418,16 +9466,16 @@ def build_server() -> Any:
     @mcp.tool()
     def vm_screenshot(path: str, output_png: str, frames: int = 5, allow_remote_extensions: bool = False) -> dict[str, Any]:
         """Render the project stage via @turbowarp/scaffolding in headless Playwright Chromium and save a PNG screenshot."""
-        project_data, _, _ = _load_project_json_cached(path)
-        project_extension_urls = list((project_data.get("extensionURLs") or {}).values())
-        allowed_urls = []
-        if allow_remote_extensions and _validate_extension_url is not None:
-            allowed_urls = [_validate_extension_url(url) for url in project_extension_urls]
+        project_path = ensure_file_path(path)
+        project_data, _, _ = _load_project_json_cached(str(project_path))
+        allowed_urls = _trusted_extension_urls_for_project(
+            project_data, enable_remote=allow_remote_extensions
+        )
         return NODE_SIDECAR.call("screenshot", {
-            "path": str(ensure_file_path(path)),
+            "path": str(project_path),
             "outputPath": str(ensure_file_path(output_png)),
             "frames": frames,
-            "allowRemoteExtensions": allow_remote_extensions,
+            "allowRemoteExtensions": False,
             "allowedExtensionUrls": allowed_urls,
         })
 

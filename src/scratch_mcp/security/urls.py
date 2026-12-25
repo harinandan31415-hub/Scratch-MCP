@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 from urllib.parse import urlsplit
 
@@ -87,3 +88,63 @@ def validate_extension_url(value: str, *, allow_http: bool | None = None,
     if address is not None and not address.is_global:
         raise ExtensionURLError("Non-public IP addresses are not allowed for remote extensions.")
     return value
+
+
+class ExtensionTrustError(PermissionError):
+    """A custom extension URL is not explicitly trusted by the host."""
+
+
+TRUSTED_EXTENSION_URLS_ENV = "SCRATCH_MCP_TRUSTED_EXTENSION_URLS"
+
+
+def configured_trusted_extension_urls() -> frozenset[str]:
+    """Read the host-owned exact-URL trust policy.
+
+    The environment value must be a JSON array of public HTTPS URLs (or HTTP
+    URLs only when the separate insecure-HTTP opt-in is enabled). Model/tool
+    arguments cannot modify this policy. Empty or unset configuration trusts
+    no custom extensions. Inline data URLs are never eligible for this policy.
+    """
+    raw = os.environ.get(TRUSTED_EXTENSION_URLS_ENV, "[]")
+    try:
+        values = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ExtensionTrustError(
+            f"{TRUSTED_EXTENSION_URLS_ENV} must be a JSON array of exact URLs."
+        ) from exc
+    if not isinstance(values, list) or len(values) > 100:
+        raise ExtensionTrustError(
+            f"{TRUSTED_EXTENSION_URLS_ENV} must contain at most 100 exact URLs."
+        )
+
+    trusted: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            raise ExtensionTrustError("Trusted extension URL entries must be strings.")
+        try:
+            validated = validate_extension_url(value)
+        except ExtensionURLError as exc:
+            raise ExtensionTrustError(f"Invalid trusted extension URL: {exc}") from exc
+        if urlsplit(validated).scheme.lower() not in {"https", "http"}:
+            raise ExtensionTrustError(
+                "Host trust policy only accepts remote HTTP(S) URLs; data URLs cannot be trusted."
+            )
+        trusted.add(validated)
+    return frozenset(trusted)
+
+
+def require_trusted_extension_url(value: str) -> str:
+    """Validate a URL and require an exact match in the host-owned trust policy."""
+    try:
+        validated = validate_extension_url(value)
+    except ExtensionURLError as exc:
+        raise ExtensionTrustError(str(exc)) from exc
+    if urlsplit(validated).scheme.lower() not in {"https", "http"}:
+        raise ExtensionTrustError("Inline data extension URLs are not eligible for host trust.")
+    trusted = configured_trusted_extension_urls()
+    if validated not in trusted:
+        raise ExtensionTrustError(
+            "Custom extension URL is not in the host trust policy. "
+            f"Add its exact URL to {TRUSTED_EXTENSION_URLS_ENV} outside the model/tool request."
+        )
+    return validated
