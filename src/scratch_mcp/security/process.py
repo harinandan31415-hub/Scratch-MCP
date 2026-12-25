@@ -181,3 +181,914 @@ def build_linux_bubblewrap_command(
         "--no-fund",
     ])
     return args, (staging_descriptor,)
+
+
+def _windows_appcontainer_error(ctypes, operation: str, error_code: int | None = None) -> ProcessSandboxError:
+    code = ctypes.get_last_error() if error_code is None else int(error_code)
+    try:
+        detail = str(ctypes.WinError(code))
+    except Exception:
+        detail = "unknown Windows error"
+    return ProcessSandboxError(f"{operation} failed with Windows error {code}: {detail}")
+
+
+def _windows_appcontainer_hresult_error(operation: str, hresult: int) -> ProcessSandboxError:
+    return ProcessSandboxError(
+        f"{operation} failed with HRESULT 0x{int(hresult) & 0xFFFFFFFF:08X}."
+    )
+
+
+class _WindowsAppContainerDirectoryGrant:
+    """Temporarily grant one AppContainer SID access to a verified directory.
+
+    Security descriptors are read and changed through a retained directory
+    handle. The handle denies delete sharing, so the directory cannot be
+    renamed or replaced while the temporary ACE and integrity label are live.
+    Inheritable ACEs are propagated by Windows to existing children.
+    """
+
+    def __init__(
+        self,
+        directory: pathlib.Path,
+        appcontainer_sid,
+        permissions: int,
+        *,
+        low_integrity: bool = False,
+    ) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        if os.name != "nt":
+            raise ProcessSandboxError("Windows AppContainer directory grants require Windows.")
+
+        self._ctypes = ctypes
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        self._handle = None
+        self._security_descriptor = ctypes.c_void_p()
+        self._new_acl = ctypes.c_void_p()
+        self._low_security_descriptor = ctypes.c_void_p()
+        self._dacl_modified = False
+        self._label_modified = False
+        self._closed = False
+
+        class FileAttributeTagInfo(ctypes.Structure):
+            _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+
+        class Trustee(ctypes.Structure):
+            _fields_ = [
+                ("pMultipleTrustee", ctypes.c_void_p),
+                ("MultipleTrusteeOperation", ctypes.c_int),
+                ("TrusteeForm", ctypes.c_int),
+                ("TrusteeType", ctypes.c_int),
+                ("ptstrName", ctypes.c_void_p),
+            ]
+
+        class ExplicitAccess(ctypes.Structure):
+            _fields_ = [
+                ("grfAccessPermissions", wintypes.DWORD),
+                ("grfAccessMode", ctypes.c_int),
+                ("grfInheritance", wintypes.DWORD),
+                ("Trustee", Trustee),
+            ]
+
+        self._FileAttributeTagInfo = FileAttributeTagInfo
+        self._Trustee = Trustee
+        self._ExplicitAccess = ExplicitAccess
+        self._original_dacl = ctypes.c_void_p()
+        self._original_sacl = ctypes.c_void_p()
+        self._sacl_present = False
+
+        try:
+            try:
+                canonical = pathlib.Path(directory).resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise ProcessSandboxError(
+                    f"Cannot resolve AppContainer directory {directory!s}."
+                ) from exc
+            if not canonical.is_absolute() or not canonical.is_dir():
+                raise ProcessSandboxError(
+                    f"AppContainer access target is not an existing directory: {canonical}"
+                )
+
+            desired_access = 0x00020000 | 0x00040000 | 0x00000080 | 0x00100000
+            share_mode = 0x00000001 | 0x00000002  # FILE_SHARE_READ | FILE_SHARE_WRITE
+            flags = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            self._kernel32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+            ]
+            self._kernel32.CreateFileW.restype = wintypes.HANDLE
+            handle = self._kernel32.CreateFileW(
+                str(canonical), desired_access, share_mode, None, 3, flags, None
+            )
+            invalid = ctypes.c_void_p(-1).value
+            if handle in (None, invalid):
+                raise _windows_appcontainer_error(
+                    ctypes, f"Open AppContainer ACL target {canonical}"
+                )
+            self._handle = handle
+
+            self._kernel32.GetFileInformationByHandleEx.argtypes = [
+                wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+            ]
+            self._kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+            info = FileAttributeTagInfo()
+            if not self._kernel32.GetFileInformationByHandleEx(
+                handle, 9, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                raise _windows_appcontainer_error(ctypes, "Verify AppContainer ACL target")
+            if not (info.FileAttributes & 0x10) or (info.FileAttributes & 0x400):
+                raise ProcessSandboxError(
+                    f"Refusing a non-directory or reparse-point AppContainer ACL target: {canonical}"
+                )
+
+            self._advapi32.GetSecurityInfo.argtypes = [
+                wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            self._advapi32.GetSecurityInfo.restype = wintypes.DWORD
+            security_information = 0x00000004  # DACL_SECURITY_INFORMATION
+            if low_integrity:
+                security_information |= 0x00000010  # LABEL_SECURITY_INFORMATION
+            owner = ctypes.c_void_p()
+            group = ctypes.c_void_p()
+            dacl = ctypes.c_void_p()
+            sacl = ctypes.c_void_p()
+            error = self._advapi32.GetSecurityInfo(
+                handle, 1, security_information,
+                ctypes.byref(owner), ctypes.byref(group),
+                ctypes.byref(dacl), ctypes.byref(sacl),
+                ctypes.byref(self._security_descriptor),
+            )
+            if error != 0:
+                raise _windows_appcontainer_error(
+                    ctypes, "Read AppContainer ACL target security descriptor", error
+                )
+
+            self._advapi32.GetSecurityDescriptorDacl.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL),
+            ]
+            self._advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+            dacl_present = wintypes.BOOL()
+            dacl_defaulted = wintypes.BOOL()
+            if not self._advapi32.GetSecurityDescriptorDacl(
+                self._security_descriptor, ctypes.byref(dacl_present),
+                ctypes.byref(self._original_dacl), ctypes.byref(dacl_defaulted),
+            ):
+                raise _windows_appcontainer_error(ctypes, "Read original AppContainer DACL")
+            if not dacl_present.value or not self._original_dacl.value:
+                raise ProcessSandboxError(
+                    f"Refusing an absent or null DACL on AppContainer directory {canonical}"
+                )
+
+            self._advapi32.SetEntriesInAclW.argtypes = [
+                wintypes.ULONG, ctypes.POINTER(ExplicitAccess), ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            self._advapi32.SetEntriesInAclW.restype = wintypes.DWORD
+            trustee = Trustee(
+                None,
+                0,  # NO_MULTIPLE_TRUSTEE
+                0,  # TRUSTEE_IS_SID
+                0,  # TRUSTEE_IS_UNKNOWN
+                ctypes.cast(appcontainer_sid, ctypes.c_void_p),
+            )
+            entry = ExplicitAccess(
+                int(permissions),
+                1,  # GRANT_ACCESS
+                0x00000001 | 0x00000002,  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                trustee,
+            )
+            error = self._advapi32.SetEntriesInAclW(
+                1, ctypes.byref(entry), self._original_dacl,
+                ctypes.byref(self._new_acl),
+            )
+            if error != 0:
+                raise _windows_appcontainer_error(ctypes, "Build AppContainer DACL", error)
+
+            self._advapi32.SetSecurityInfo.argtypes = [
+                wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            self._advapi32.SetSecurityInfo.restype = wintypes.DWORD
+            error = self._advapi32.SetSecurityInfo(
+                handle, 1, 0x00000004, None, None, self._new_acl, None
+            )
+            if error != 0:
+                raise _windows_appcontainer_error(ctypes, "Grant AppContainer directory access", error)
+            self._dacl_modified = True
+
+            if low_integrity:
+                self._advapi32.GetSecurityDescriptorSacl.argtypes = [
+                    ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+                    ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL),
+                ]
+                self._advapi32.GetSecurityDescriptorSacl.restype = wintypes.BOOL
+                sacl_present = wintypes.BOOL()
+                sacl_defaulted = wintypes.BOOL()
+                if not self._advapi32.GetSecurityDescriptorSacl(
+                    self._security_descriptor, ctypes.byref(sacl_present),
+                    ctypes.byref(self._original_sacl), ctypes.byref(sacl_defaulted),
+                ):
+                    raise _windows_appcontainer_error(ctypes, "Read original integrity label")
+                self._sacl_present = bool(sacl_present.value)
+
+                self._advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+                    wintypes.LPCWSTR, wintypes.DWORD,
+                    ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD),
+                ]
+                self._advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+                if not self._advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    "S:(ML;OICI;NW;;;LW)", 1,
+                    ctypes.byref(self._low_security_descriptor), None,
+                ):
+                    raise _windows_appcontainer_error(ctypes, "Build low-integrity label")
+                low_sacl_present = wintypes.BOOL()
+                low_sacl_defaulted = wintypes.BOOL()
+                low_sacl = ctypes.c_void_p()
+                if not self._advapi32.GetSecurityDescriptorSacl(
+                    self._low_security_descriptor, ctypes.byref(low_sacl_present),
+                    ctypes.byref(low_sacl), ctypes.byref(low_sacl_defaulted),
+                ) or not low_sacl_present.value or not low_sacl.value:
+                    raise ProcessSandboxError("Could not construct the AppContainer low-integrity label.")
+                error = self._advapi32.SetSecurityInfo(
+                    handle, 1, 0x00000010, None, None, None, low_sacl
+                )
+                if error != 0:
+                    raise _windows_appcontainer_error(ctypes, "Set AppContainer low-integrity label", error)
+                self._label_modified = True
+        except BaseException:
+            try:
+                self.restore()
+            finally:
+                self.close()
+            raise
+
+    def restore(self) -> None:
+        if self._closed or self._handle is None:
+            return
+        flags = 0
+        if self._dacl_modified:
+            flags |= 0x00000004  # DACL_SECURITY_INFORMATION
+        if self._label_modified:
+            flags |= 0x00000010  # LABEL_SECURITY_INFORMATION
+        if not flags:
+            return
+        error = self._advapi32.SetSecurityInfo(
+            self._handle, 1, flags, None, None,
+            self._original_dacl if self._dacl_modified else None,
+            self._original_sacl if self._label_modified and self._sacl_present else None,
+        )
+        if error != 0:
+            raise _windows_appcontainer_error(
+                self._ctypes, "Restore AppContainer directory security", error
+            )
+        self._dacl_modified = False
+        self._label_modified = False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        ctypes = self._ctypes
+        try:
+            if self._new_acl:
+                self._kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+                self._kernel32.LocalFree.restype = ctypes.c_void_p
+                self._kernel32.LocalFree(self._new_acl)
+                self._new_acl = ctypes.c_void_p()
+            if self._low_security_descriptor:
+                self._kernel32.LocalFree(self._low_security_descriptor)
+                self._low_security_descriptor = ctypes.c_void_p()
+            if self._security_descriptor:
+                self._kernel32.LocalFree(self._security_descriptor)
+                self._security_descriptor = ctypes.c_void_p()
+        finally:
+            if self._handle is not None:
+                self._kernel32.CloseHandle(self._handle)
+                self._handle = None
+            self._closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            self.restore()
+        finally:
+            self.close()
+        return False
+
+
+def _windows_create_appcontainer_profile(profile_name: str):
+    import ctypes
+    from ctypes import wintypes
+
+    userenv = ctypes.WinDLL("userenv", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+
+    userenv.CreateAppContainerProfile.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+        ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+    ]
+    userenv.CreateAppContainerProfile.restype = ctypes.c_long
+    sid = ctypes.c_void_p()
+    hresult = userenv.CreateAppContainerProfile(
+        profile_name, profile_name,
+        "Temporary networkless Scratch MCP npm lifecycle sandbox",
+        None, 0, ctypes.byref(sid),
+    )
+    if hresult != 0 or not sid.value:
+        raise _windows_appcontainer_hresult_error(
+            "CreateAppContainerProfile", hresult
+        )
+
+    try:
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR),
+        ]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        sid_text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(sid_text)):
+            raise _windows_appcontainer_error(ctypes, "Convert AppContainer SID to text")
+
+        try:
+            userenv.GetAppContainerFolderPath.argtypes = [
+                wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPWSTR),
+            ]
+            userenv.GetAppContainerFolderPath.restype = ctypes.c_long
+            folder = wintypes.LPWSTR()
+            hresult = userenv.GetAppContainerFolderPath(sid_text, ctypes.byref(folder))
+            if hresult != 0 or not folder.value:
+                raise _windows_appcontainer_hresult_error(
+                    "GetAppContainerFolderPath", hresult
+                )
+            try:
+                folder_path = pathlib.Path(folder.value)
+            finally:
+                ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+                ole32.CoTaskMemFree.restype = None
+                ole32.CoTaskMemFree(ctypes.cast(folder, ctypes.c_void_p))
+        finally:
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+            kernel32.LocalFree.restype = ctypes.c_void_p
+            kernel32.LocalFree(ctypes.cast(sid_text, ctypes.c_void_p))
+
+        return sid, folder_path, advapi32, userenv, kernel32
+    except BaseException:
+        advapi32.FreeSid.argtypes = [ctypes.c_void_p]
+        advapi32.FreeSid.restype = ctypes.c_void_p
+        advapi32.FreeSid(sid)
+        userenv.DeleteAppContainerProfile.argtypes = [wintypes.LPCWSTR]
+        userenv.DeleteAppContainerProfile.restype = ctypes.c_long
+        userenv.DeleteAppContainerProfile(profile_name)
+        raise
+
+
+def _windows_delete_appcontainer_profile(profile_name: str, sid, advapi32, userenv) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    userenv.DeleteAppContainerProfile.argtypes = [wintypes.LPCWSTR]
+    userenv.DeleteAppContainerProfile.restype = ctypes.c_long
+    hresult = userenv.DeleteAppContainerProfile(profile_name)
+    advapi32.FreeSid.argtypes = [ctypes.c_void_p]
+    advapi32.FreeSid.restype = ctypes.c_void_p
+    advapi32.FreeSid(sid)
+    if hresult != 0:
+        raise _windows_appcontainer_hresult_error(
+            "DeleteAppContainerProfile", hresult
+        )
+
+
+def run_windows_appcontainer_process(
+    *,
+    executable: str,
+    arguments: list[str] | tuple[str, ...],
+    working_directory: str,
+    readable_directories: list[str] | tuple[str, ...],
+    writable_directories: list[str] | tuple[str, ...],
+    timeout: float = 900,
+    inherited_environment: dict[str, str] | None = None,
+) -> "subprocess.CompletedProcess[str]":
+    """Run a trusted host-selected command in a temporary networkless AppContainer.
+
+    The AppContainer receives no capabilities. It can read the explicitly
+    listed directories and write only the explicitly listed writable trees.
+    Those writes are granted with a temporary package-SID DACL ACE and a low
+    mandatory-integrity label. The original security descriptors are restored
+    before the profile is deleted. A Job Object bounds the process tree and
+    kills descendants when the command exits or times out.
+
+    This is an AppContainer boundary, not a VM or a separate user account.
+    """
+    import contextlib
+    import subprocess
+    import threading
+    import uuid
+    from ctypes import wintypes
+
+    if os.name != "nt" or sys.platform != "win32":
+        raise ProcessSandboxError("The AppContainer process sandbox is supported only on Windows.")
+    if not isinstance(executable, str) or not executable or "\x00" in executable:
+        raise ProcessSandboxError("The AppContainer executable must be a non-empty path.")
+    if not isinstance(arguments, (list, tuple)) or any(
+        not isinstance(value, str) or "\x00" in value for value in arguments
+    ):
+        raise ProcessSandboxError("AppContainer arguments must be a sequence of text values.")
+    if not isinstance(timeout, (int, float)) or timeout <= 0 or timeout > 3600:
+        raise ProcessSandboxError("AppContainer timeout must be between 0 and 3600 seconds.")
+
+    try:
+        executable_path = pathlib.Path(executable).resolve(strict=True)
+        working_path = pathlib.Path(working_directory).resolve(strict=True)
+        read_paths = [pathlib.Path(item).resolve(strict=True) for item in readable_directories]
+        write_paths = [pathlib.Path(item).resolve(strict=True) for item in writable_directories]
+    except (OSError, RuntimeError, TypeError) as exc:
+        raise ProcessSandboxError("An AppContainer executable or directory path is unavailable.") from exc
+
+    if not executable_path.is_file():
+        raise ProcessSandboxError("The AppContainer executable is not a regular file.")
+    for path in [working_path, *read_paths, *write_paths]:
+        if not path.is_dir():
+            raise ProcessSandboxError(f"AppContainer access target is not a directory: {path}")
+    if not any(working_path == root or working_path.is_relative_to(root) for root in read_paths):
+        raise ProcessSandboxError("The AppContainer working directory is not covered by a read grant.")
+    if not any(executable_path.parent == root or executable_path.parent.is_relative_to(root) for root in read_paths):
+        raise ProcessSandboxError("The AppContainer executable is not covered by a read grant.")
+    for path in write_paths:
+        if not any(path == root or path.is_relative_to(root) for root in read_paths):
+            raise ProcessSandboxError("Every AppContainer write directory must be beneath a read-granted directory.")
+
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    if not system_root:
+        raise ProcessSandboxError("SystemRoot is unavailable; AppContainer launch cannot build a safe environment.")
+    system_root_path = pathlib.Path(system_root).resolve(strict=True)
+    system32 = system_root_path / "System32"
+    if not (system32 / "cmd.exe").is_file():
+        raise ProcessSandboxError("The Windows command interpreter is unavailable to AppContainer lifecycle hooks.")
+
+    # A fresh moniker prevents another concurrent or previous invocation from
+    # sharing this profile's package SID, private data, or temporary directory.
+    profile_name = "ScratchMCP-NPM-" + uuid.uuid4().hex
+    sid = None
+    advapi32 = userenv = kernel32 = None
+    primary_error = None
+    completed = None
+    try:
+        sid, profile_folder, advapi32, userenv, kernel32 = _windows_create_appcontainer_profile(profile_name)
+        if not profile_folder.is_absolute() or not profile_folder.is_dir():
+            raise ProcessSandboxError("The newly created AppContainer profile folder is unavailable.")
+        temp_dir = profile_folder / "Temp"
+        roaming_dir = profile_folder / "Roaming"
+        cache_dir = temp_dir / "npm-cache"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        roaming_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        for profile_file in (profile_folder / "npmrc", profile_folder / "npm-global.npmrc"):
+            profile_file.write_text("", encoding="utf-8")
+
+        environment = {
+            "SystemRoot": str(system_root_path),
+            "WINDIR": str(system_root_path),
+            "PATH": str(executable_path.parent) + ";" + str(system32),
+            "COMSPEC": str(system32 / "cmd.exe"),
+            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+            "LOCALAPPDATA": str(profile_folder),
+            "APPDATA": str(roaming_dir),
+            "USERPROFILE": str(profile_folder),
+            "HOME": str(profile_folder),
+            "TEMP": str(temp_dir),
+            "TMP": str(temp_dir),
+            "npm_config_cache": str(cache_dir),
+            "npm_config_userconfig": str(profile_folder / "npmrc"),
+            "npm_config_globalconfig": str(profile_folder / "npm-global.npmrc"),
+            "npm_config_offline": "true",
+            "npm_config_audit": "false",
+            "npm_config_fund": "false",
+            "npm_config_update_notifier": "false",
+            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
+            "CI": "true",
+        }
+        # A host-provided environment is deliberately ignored. It may contain
+        # registry tokens, cloud credentials, or other values irrelevant to npm.
+        _ = inherited_environment
+        del _
+
+        # Merge grants by canonical directory so each object is changed once.
+        grants: dict[str, tuple[pathlib.Path, int, bool]] = {}
+        read_execute = 0x00120089 | 0x001200A0  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+        for path in read_paths:
+            key = str(path).casefold()
+            current = grants.get(key)
+            grants[key] = (path, read_execute | (current[1] if current else 0), bool(current and current[2]))
+        # Keep read permissions on each writable tree, then add only the file
+        # and subdirectory operations npm rebuild needs. Do not grant WRITE_DAC
+        # or WRITE_OWNER to package lifecycle code.
+        write_access = (
+            read_execute
+            | 0x00120116  # FILE_GENERIC_WRITE
+            | 0x00010000  # DELETE
+            | 0x00000004  # FILE_ADD_SUBDIRECTORY
+            | 0x00000040  # FILE_DELETE_CHILD
+        )
+        for path in write_paths:
+            key = str(path).casefold()
+            current = grants.get(key)
+            grants[key] = (path, write_access | (current[1] if current else 0), True)
+
+        with contextlib.ExitStack() as stack:
+            for path, permissions, low_integrity in grants.values():
+                stack.enter_context(
+                    _WindowsAppContainerDirectoryGrant(
+                        path, sid, permissions, low_integrity=low_integrity
+                    )
+                )
+            completed = _windows_launch_appcontainer_process(
+                executable_path=executable_path,
+                arguments=list(arguments),
+                working_directory=working_path,
+                environment=environment,
+                appcontainer_sid=sid,
+                timeout=float(timeout),
+            )
+    except BaseException as exc:
+        primary_error = exc
+    finally:
+        if sid is not None and advapi32 is not None and userenv is not None:
+            try:
+                _windows_delete_appcontainer_profile(profile_name, sid, advapi32, userenv)
+            except BaseException as cleanup_exc:
+                if primary_error is None:
+                    primary_error = cleanup_exc
+
+    if primary_error is not None:
+        raise primary_error
+    assert completed is not None
+    return completed
+
+
+def _windows_launch_appcontainer_process(
+    *,
+    executable_path: pathlib.Path,
+    arguments: list[str],
+    working_directory: pathlib.Path,
+    environment: dict[str, str],
+    appcontainer_sid,
+    timeout: float,
+) -> "subprocess.CompletedProcess[str]":
+    import subprocess
+    import threading
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    class SecurityCapabilities(ctypes.Structure):
+        _fields_ = [
+            ("AppContainerSid", ctypes.c_void_p),
+            ("Capabilities", ctypes.c_void_p),
+            ("CapabilityCount", wintypes.DWORD),
+            ("Reserved", wintypes.DWORD),
+        ]
+
+    class StartupInfoW(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD),
+            ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD),
+            ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD),
+            ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD),
+            ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", ctypes.POINTER(wintypes.BYTE)),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class StartupInfoExW(ctypes.Structure):
+        _fields_ = [
+            ("StartupInfo", StartupInfoW),
+            ("lpAttributeList", ctypes.c_void_p),
+        ]
+
+    class ProcessInformation(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE),
+            ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwThreadId", wintypes.DWORD),
+        ]
+
+    class JobObjectBasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_ulonglong),
+            ("WriteOperationCount", ctypes.c_ulonglong),
+            ("OtherOperationCount", ctypes.c_ulonglong),
+            ("ReadTransferCount", ctypes.c_ulonglong),
+            ("WriteTransferCount", ctypes.c_ulonglong),
+            ("OtherTransferCount", ctypes.c_ulonglong),
+        ]
+
+    class JobObjectExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", JobObjectBasicLimitInformation),
+            ("IoInfo", IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32.CreatePipe.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE),
+        ctypes.POINTER(SecurityAttributes), wintypes.DWORD,
+    ]
+    kernel32.CreatePipe.restype = wintypes.BOOL
+    kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    kernel32.SetHandleInformation.restype = wintypes.BOOL
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(SecurityAttributes),
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    kernel32.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p,
+        ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel32.DeleteProcThreadAttributeList.restype = None
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+        ctypes.POINTER(StartupInfoW), ctypes.POINTER(ProcessInformation),
+    ]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+    kernel32.ResumeThread.restype = wintypes.DWORD
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.ReadFile.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+    ]
+    kernel32.ReadFile.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    inheritable = SecurityAttributes(ctypes.sizeof(SecurityAttributes), None, True)
+    stdin_handle = stdout_read = stdout_write = stderr_read = stderr_write = None
+    job_handle = process_handle = thread_handle = None
+    attribute_buffer = None
+    attributes_initialized = False
+    process_created = False
+    stdout_data = bytearray()
+    stderr_data = bytearray()
+    read_errors: list[int] = []
+    output_limit = 1024 * 1024
+    reader_threads = []
+    command = [str(executable_path), *arguments]
+
+    def close_handle(handle):
+        if handle not in (None, 0, ctypes.c_void_p(-1).value):
+            kernel32.CloseHandle(handle)
+
+    def read_pipe(handle, destination: bytearray) -> None:
+        while True:
+            buffer = ctypes.create_string_buffer(64 * 1024)
+            bytes_read = wintypes.DWORD()
+            success = kernel32.ReadFile(
+                handle, buffer, len(buffer), ctypes.byref(bytes_read), None
+            )
+            if not success:
+                error = ctypes.get_last_error()
+                if error not in (109, 232):  # BROKEN_PIPE / NO_DATA after the last writer exits
+                    read_errors.append(error)
+                return
+            if bytes_read.value == 0:
+                return
+            remaining = output_limit - len(destination)
+            if remaining > 0:
+                destination.extend(buffer.raw[:min(remaining, bytes_read.value)])
+
+    try:
+        stdout_read = wintypes.HANDLE()
+        stdout_write = wintypes.HANDLE()
+        if not kernel32.CreatePipe(
+            ctypes.byref(stdout_read), ctypes.byref(stdout_write), ctypes.byref(inheritable), 0
+        ):
+            raise _windows_appcontainer_error(ctypes, "Create AppContainer stdout pipe")
+        stderr_read = wintypes.HANDLE()
+        stderr_write = wintypes.HANDLE()
+        if not kernel32.CreatePipe(
+            ctypes.byref(stderr_read), ctypes.byref(stderr_write), ctypes.byref(inheritable), 0
+        ):
+            raise _windows_appcontainer_error(ctypes, "Create AppContainer stderr pipe")
+        stdout_read, stdout_write = stdout_read.value, stdout_write.value
+        stderr_read, stderr_write = stderr_read.value, stderr_write.value
+        if not kernel32.SetHandleInformation(stdout_read, 0x00000001, 0):
+            raise _windows_appcontainer_error(ctypes, "Protect AppContainer stdout read handle")
+        if not kernel32.SetHandleInformation(stderr_read, 0x00000001, 0):
+            raise _windows_appcontainer_error(ctypes, "Protect AppContainer stderr read handle")
+
+        stdin_handle = kernel32.CreateFileW(
+            "NUL", 0x80000000, 0x00000001 | 0x00000002,
+            ctypes.byref(inheritable), 3, 0x00000080, None,
+        )
+        invalid = ctypes.c_void_p(-1).value
+        if stdin_handle in (None, invalid):
+            raise _windows_appcontainer_error(ctypes, "Open AppContainer null input")
+        if not kernel32.SetHandleInformation(stdin_handle, 0x00000001, 0x00000001):
+            raise _windows_appcontainer_error(ctypes, "Mark AppContainer stdin inheritable")
+
+        job_handle = kernel32.CreateJobObjectW(None, None)
+        if not job_handle:
+            raise _windows_appcontainer_error(ctypes, "Create AppContainer Job Object")
+        job_info = JobObjectExtendedLimitInformation()
+        job_info.BasicLimitInformation.LimitFlags = 0x00002000 | 0x00000008
+        job_info.BasicLimitInformation.ActiveProcessLimit = 128
+        if not kernel32.SetInformationJobObject(
+            job_handle, 9, ctypes.byref(job_info), ctypes.sizeof(job_info)
+        ):
+            raise _windows_appcontainer_error(ctypes, "Configure AppContainer Job Object")
+
+        attribute_size = ctypes.c_size_t()
+        kernel32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(attribute_size))
+        if not attribute_size.value:
+            raise _windows_appcontainer_error(ctypes, "Size AppContainer process attributes")
+        attribute_buffer = ctypes.create_string_buffer(attribute_size.value)
+        attribute_pointer = ctypes.cast(attribute_buffer, ctypes.c_void_p)
+        if not kernel32.InitializeProcThreadAttributeList(
+            attribute_pointer, 2, 0, ctypes.byref(attribute_size)
+        ):
+            raise _windows_appcontainer_error(ctypes, "Initialize AppContainer process attributes")
+        attributes_initialized = True
+
+        security_capabilities = SecurityCapabilities(
+            appcontainer_sid, None, 0, 0
+        )
+        if not kernel32.UpdateProcThreadAttribute(
+            attribute_pointer, 0, 0x00020009,  # PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES
+            ctypes.byref(security_capabilities), ctypes.sizeof(security_capabilities),
+            None, None,
+        ):
+            raise _windows_appcontainer_error(ctypes, "Set AppContainer security capabilities")
+
+        inherited_handles = (wintypes.HANDLE * 3)(
+            stdin_handle, stdout_write, stderr_write
+        )
+        if not kernel32.UpdateProcThreadAttribute(
+            attribute_pointer, 0, 0x00020002,  # PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+            ctypes.cast(inherited_handles, ctypes.c_void_p), ctypes.sizeof(inherited_handles),
+            None, None,
+        ):
+            raise _windows_appcontainer_error(ctypes, "Restrict AppContainer inherited handles")
+
+        startup = StartupInfoExW()
+        startup.StartupInfo.cb = ctypes.sizeof(StartupInfoExW)
+        startup.StartupInfo.dwFlags = 0x00000100 | 0x00000001  # USESTDHANDLES | USESHOWWINDOW
+        startup.StartupInfo.wShowWindow = 0
+        startup.StartupInfo.hStdInput = stdin_handle
+        startup.StartupInfo.hStdOutput = stdout_write
+        startup.StartupInfo.hStdError = stderr_write
+        startup.lpAttributeList = attribute_pointer
+
+        env_items = sorted(environment.items(), key=lambda item: item[0].casefold())
+        environment_block = "\0".join(f"{key}={value}" for key, value in env_items) + "\0\0"
+        environment_buffer = ctypes.create_unicode_buffer(environment_block)
+        command_line = subprocess.list2cmdline(command)
+        command_buffer = ctypes.create_unicode_buffer(command_line)
+        process_info = ProcessInformation()
+        creation_flags = 0x00080000 | 0x00000004 | 0x08000000 | 0x00000400
+        if not kernel32.CreateProcessW(
+            str(executable_path), command_buffer, None, None, True,
+            creation_flags, ctypes.cast(environment_buffer, ctypes.c_void_p),
+            str(working_directory), ctypes.byref(startup.StartupInfo),
+            ctypes.byref(process_info),
+        ):
+            raise _windows_appcontainer_error(ctypes, "Create networkless AppContainer process")
+        process_created = True
+        process_handle = process_info.hProcess
+        thread_handle = process_info.hThread
+
+        # The explicit handle list limits the first process to NUL and the two
+        # output pipes. The parent's copies are closed after CreateProcess.
+        close_handle(stdin_handle)
+        stdin_handle = None
+        close_handle(stdout_write)
+        stdout_write = None
+        close_handle(stderr_write)
+        stderr_write = None
+
+        if not kernel32.AssignProcessToJobObject(job_handle, process_handle):
+            raise _windows_appcontainer_error(ctypes, "Assign AppContainer process to Job Object")
+        resumed = kernel32.ResumeThread(thread_handle)
+        if resumed == 0xFFFFFFFF:
+            raise _windows_appcontainer_error(ctypes, "Resume AppContainer process")
+        close_handle(thread_handle)
+        thread_handle = None
+
+        stdout_thread = threading.Thread(
+            target=read_pipe, args=(stdout_read, stdout_data), daemon=True
+        )
+        stderr_thread = threading.Thread(
+            target=read_pipe, args=(stderr_read, stderr_data), daemon=True
+        )
+        reader_threads = [stdout_thread, stderr_thread]
+        stdout_thread.start()
+        stderr_thread.start()
+
+        wait_ms = max(1, min(int(timeout * 1000), 0xFFFFFFFE))
+        wait_result = kernel32.WaitForSingleObject(process_handle, wait_ms)
+        timed_out = wait_result == 0x00000102  # WAIT_TIMEOUT
+        if wait_result not in (0, 0x00000102):
+            raise _windows_appcontainer_error(ctypes, "Wait for AppContainer process")
+        if timed_out:
+            kernel32.TerminateJobObject(job_handle, 1)
+        else:
+            # npm hooks should not leave detached workers behind. Terminate any
+            # remaining descendants before releasing ACLs or deleting the profile.
+            kernel32.TerminateJobObject(job_handle, 0)
+        job_wait = kernel32.WaitForSingleObject(job_handle, 10000)
+        if job_wait != 0:
+            raise ProcessSandboxError(
+                "The AppContainer process tree did not terminate within the cleanup deadline."
+            )
+
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(process_handle, ctypes.byref(exit_code)):
+            raise _windows_appcontainer_error(ctypes, "Read AppContainer exit code")
+        for thread in reader_threads:
+            thread.join(timeout=5)
+            if thread.is_alive():
+                raise ProcessSandboxError("AppContainer output pipes did not close after process cleanup.")
+        if read_errors:
+            raise _windows_appcontainer_error(ctypes, "Read AppContainer output", read_errors[0])
+
+        stdout_text = bytes(stdout_data).decode("utf-8", errors="replace")
+        stderr_text = bytes(stderr_data).decode("utf-8", errors="replace")
+        if timed_out:
+            raise subprocess.TimeoutExpired(command, timeout, output=stdout_text, stderr=stderr_text)
+        return subprocess.CompletedProcess(command, int(exit_code.value), stdout_text, stderr_text)
+    finally:
+        if process_created and job_handle:
+            # Closing a kill-on-close Job Object is the final cleanup boundary.
+            kernel32.TerminateJobObject(job_handle, 1)
+            kernel32.WaitForSingleObject(job_handle, 10000)
+        if attributes_initialized and attribute_buffer is not None:
+            kernel32.DeleteProcThreadAttributeList(attribute_pointer)
+        for handle in (
+            thread_handle, process_handle, stdin_handle,
+            stdout_write, stderr_write, stdout_read, stderr_read, job_handle,
+        ):
+            close_handle(handle)
