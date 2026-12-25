@@ -270,7 +270,7 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(external.read_text(encoding="utf-8"), "external sentinel")
 
     def test_atomic_output_in_directory_rejects_path_bearing_child_names(self) -> None:
-        for name in ("", ".", "..", "../escape", "subdir/file", "subdir\\\\file", "C:escape"):
+        for name in ("", ".", "..", "../escape", "subdir/file", "subdir" + chr(92) + "file", "C:escape", chr(0)):
             with self.subTest(name=repr(name)), self.assertRaises(PathPolicyError):
                 with atomic_output_file_in_directory(self.workspace, name) as stream:
                     stream.write(b"not created")

@@ -300,7 +300,7 @@ def _windows_validate_component(name: str) -> None:
         not isinstance(name, str)
         or not name
         or name in (".", "..")
-        or any(char in name for char in ("\x00", "\\", "/", ":"))
+        or any(char in name for char in (chr(0), "/", chr(92), ":"))
         or name.endswith((".", " "))
     ):
         raise PathPolicyError(f"Unsafe Windows path component: {name!r}")
@@ -775,7 +775,7 @@ def _validate_child_filename(filename: str | os.PathLike[str]) -> str:
         not isinstance(name, str)
         or not name
         or name in (".", "..")
-        or any(char in name for char in ("\\x00", "/", "\\", ":"))
+        or any(char in name for char in (chr(0), "/", chr(92), ":"))
     ):
         raise PathPolicyError(f"Expected one safe runtime child filename, got {filename!r}.")
     if os.name == "nt":
