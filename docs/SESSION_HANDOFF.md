@@ -10,7 +10,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next. Latest implementation commit: 86f376ed6ddc0c12144b706e168b647db58d0f6e21c265892ca493d85692d932 (project-notes authorized-stream migration).
+- Current working branch: v5-next. Latest implementation commit: e25e86c8217a4fd09f7d023a23942a47f29f94e33b1c6ca5bb8108ec6ee7c20f (authorized project reads and transaction staging).
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
@@ -47,7 +47,7 @@ The modular Python package is canonical. The historic single-file implementation
 - Strict-workspace transaction staging and initialization cleanup are covered by regression tests.
 - Project-edit commits hold one canonical-path lock across optimistic fingerprint verification and final atomic persistence; direct ProjectStore saves share that lock.
 - Automatic backups and manual checkpoints use exclusive creation, timestamp-plus-UUID names, and SHA-256 content verification.
-- Derived project-notes files and backup directories are resolved and authorized, closing the in-workspace symlink escapes.
+- Derived project-notes files and backup directories are resolved and authorized, closing the in-workspace symlink escapes. Notes reads consume the authorized-input stream and notes writes publish through the atomic-output stream; post-authorization file and parent-directory swaps have regression coverage.
 - Runtime sidecar children (sidecar.js, package.json, package-lock.json, node_modules) are containment-checked beneath the configured runtime root before setup, readiness checks, or process launch.
 - Custom extension registration and VM/screenshot loading require exact host-owned URL trust in SCRATCH_MCP_TRUSTED_EXTENSION_URLS. Model-provided approved_by_user is ignored; allow_unsandboxed expresses intent only; allowed_extension_urls can narrow but never add trust.
 - Test-first commits reproduced the transaction race, timestamp collision, notes/backup symlink escapes, sidecar child symlink escapes, model-only extension trust bypass, folder-scan traversal/symlink escapes, checkpoint-listing symlink metadata exposure, and an implicit decompiler working directory before their fixes.
@@ -55,21 +55,22 @@ The modular Python package is canonical. The historic single-file implementation
 - The sb2gs decompiler now runs with cwd set to the canonical authorized source project's parent. Goboscript build already used its authorized project directory; npm/Node sidecar work is rooted in the host-configured runtime directory.
 - On supported POSIX systems, project archive reads, atomic project saves, and backup creation use descriptor-relative, no-follow filesystem operations. `ProjectStore.load()` consumes the opened authorized handle; `save_atomic()` writes and verifies a temporary archive before same-directory descriptor-relative rename; backups use an authorized open source and exclusive destination creation with SHA-256 verification.
 - On Windows, `open_authorized_file()`, `atomic_output_file()`, and `exclusive_output_file()` use native relative opens from retained directory handles. Every directory component is opened with reparse-point processing disabled and checked from its opened handle; retained directory handles deny delete-sharing so those directories cannot be moved or renamed while the operation is active. Atomic outputs are published with `NtSetInformationFile` using a relative parent handle; cleanup is handle-based. Strict workspace mode refuses the weaker fallback if the native API is unavailable.
-- `path_policy_status()` reports `posix_descriptor_relative`, `windows_handle_relative`, or `best_effort_path_identity`. Project-notes reads now use the authorized-input stream and writes use the atomic-output stream. The native Windows guarantees still apply only to operations routed through shared helpers, not every legacy filesystem call. Runtime-managed setup and other remaining direct paths still need review; platforms lacking both native backends remain best-effort.
+- Fingerprinting and metadata-only cached project reads now consume authorized open streams. The cached reader derives size and modification time from fstat on the opened handle and does not resolve or reopen the pathname afterward.
+- Transaction begin copies source bytes from an authorized input stream into an exclusive staged file. The legacy copy2 path remains only as a compatibility fallback when the v5 path helpers are unavailable. Shared helpers provide native POSIX/Windows protections, but not every legacy filesystem call has been migrated.
 - The Python 3.11 Windows reparse-point fallback is covered by a mocked lstat result carrying FILE_ATTRIBUTE_REPARSE_POINT, so this branch is tested in the Linux CI environment too.
 - Folder scans now reject path separators, absolute/drive-qualified patterns, and `.`/`..`; recursively walk only ordinary child directories; skip symlinked files/directories and junctions; and authorize matched files beneath the selected root. Both push and PR Actions runs passed after the fix.
-- Latest confirmed validation: project-notes test-first commit d5d3775 reproduced both post-authorization races (push run 51741675999 and PR run 51741683126 each failed exactly the two new tests). Fix commit 86f376e passed push run 51741785220 and PR run 51741791446. Ubuntu ran 106 tests; compile, frozen v4 CLI/source-contract checks, legacy self-test, deterministic bundle build, and generated-bundle self-test passed. Windows passed 12 native filesystem tests and 21 shared path-policy tests (3 platform-specific skips). Validation was performed by GitHub Actions; no local tests were run.
+- Latest combined validation: fingerprint/cached-reader test-first commit 1f981c3 reproduced both path-reopen defects; transaction-staging test-first commit 3bf61fe reproduced the source-copy race (run 51742496274, 109 tests, one failure). Implementation commit e25e86c passed push run 51742586402 and PR-synchronize run 51742590668. Ubuntu ran 109 tests; notes read/write, fingerprint, cached-reader, and transaction-staging regressions all passed. Compile, frozen v4 CLI/source-contract checks, legacy self-test, deterministic bundle build, and generated-bundle self-test passed. Windows passed 12 native filesystem tests and 21 shared path-policy tests (3 platform-specific skips). Validation was performed by GitHub Actions; no local tests were run.
 
 ## Remaining engineering concerns
 
-1. Continue the direct-write/path-reopen audit. Project notes are now migrated; remaining candidates include sidecar.js/package.json/npm setup, the cached project reader and fingerprint input paths, and transaction staging/snapshot/cleanup paths. The Windows backend protects shared helpers only; not every legacy filesystem call has been migrated.
+1. Continue the direct-write/path-reopen audit. Notes, fingerprints, cached project reads, and transaction-begin staging now use shared streams. Remaining high-priority candidates are sidecar.js/package.json and npm-managed setup, plus transaction batch snapshots, rollback, and temporary-directory cleanup. The Windows backend protects only operations routed through shared helpers.
 2. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary. Exact starting-URL trust does not prevent redirects or DNS changes during a fetch.
 3. Replace process-global runtime state (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE) with client/project-scoped sessions and explicit transaction ownership.
 4. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by the current built-in self-tests.
 
 ## Next task order
 
-1. Audit and migrate runtime-managed sidecar/setup operations and remaining authorized-then-reopened input/temporary transaction paths. Project notes now use authorized and atomic streams.
+1. Audit runtime-managed sidecar/package/npm writes and transaction batch snapshots, rollback, and temporary-directory cleanup. Notes, fingerprints, cached archive reads, and transaction-begin staging now use shared authorized/atomic/exclusive streams.
 2. Enforce connection-time redirect and DNS-rebinding protections for extension fetches.
 3. Design client/project-scoped runtime sessions and transaction ownership.
 4. Continue modular extraction of project persistence/editing behind compatibility adapters and parity tests.
