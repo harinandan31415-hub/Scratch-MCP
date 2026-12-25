@@ -46,6 +46,14 @@ class SidecarSetupTests(unittest.TestCase):
                         json.dumps({"lockfileVersion": 3, "packages": {}}),
                         encoding="utf-8",
                     )
+
+                if "ci" in command:
+                    installed = Path(kwargs["cwd"]) / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
                 return subprocess.CompletedProcess(command, 0, stdout="ok\n", stderr="")
 
             def fake_which(name):
@@ -98,6 +106,14 @@ class SidecarSetupTests(unittest.TestCase):
                         json.dumps({"lockfileVersion": 3, "packages": {}}),
                         encoding="utf-8",
                     )
+
+                if "ci" in command:
+                    installed = Path(kwargs["cwd"]) / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
                 return subprocess.CompletedProcess(
                     command, 0, stdout="ok\n", stderr=""
                 )
@@ -128,10 +144,65 @@ class SidecarSetupTests(unittest.TestCase):
             self.assertEqual(len(commands), 2)
             lock_cwd = commands[0][1]["cwd"]
             ci_cwd = commands[1][1]["cwd"]
-            self.assertNotEqual(
-                lock_cwd, ci_cwd,
-                "Lockfile generation must run in an isolated staging directory, not the live runtime root.",
-            )
+            self.assertEqual(lock_cwd, ci_cwd)
+            self.assertNotEqual(Path(lock_cwd).resolve(), runtime.resolve())
+            self.assertNotEqual(Path(ci_cwd).resolve(), runtime.resolve())
+
+
+    def test_npm_ci_fails_closed_on_runtime_node_modules_symlink_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            runtime = base / "runtime"
+            outside = base / "outside"
+            outside_modules = outside / "node_modules"
+            outside_modules.mkdir(parents=True)
+            sentinel = outside_modules / "keep.txt"
+            sentinel.write_text("external sentinel", encoding="utf-8")
+            client = LEGACY.NodeSidecarClient(str(runtime))
+            commands: list[tuple[list[str], dict[str, object]]] = []
+
+            def fake_run(command, **kwargs):
+                commands.append((list(command), dict(kwargs)))
+                cwd = Path(kwargs["cwd"])
+                if "--package-lock-only" in command:
+                    (cwd / "package-lock.json").write_text(
+                        json.dumps({"lockfileVersion": 3, "packages": {}}),
+                        encoding="utf-8",
+                    )
+                elif "ci" in command:
+                    # Race the live destination after all setup preflight checks.
+                    link = runtime / "node_modules"
+                    try:
+                        link.symlink_to(outside_modules, target_is_directory=True)
+                    except (OSError, NotImplementedError) as exc:
+                        self.skipTest(f"Directory symlinks are unavailable: {exc}")
+                    installed = cwd / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="ok\n", stderr=""
+                )
+
+            def fake_which(name):
+                return f"/fake/{name}" if name in {"npm", "node"} else None
+
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.shutil, "which", side_effect=fake_which
+            ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(PermissionError):
+                    client.setup(install=True)
+
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "external sentinel")
+            self.assertFalse((outside_modules / "scratch-vm").exists())
+            self.assertEqual(len(commands), 2)
+            self.assertNotEqual(Path(commands[1][1]["cwd"]).resolve(), runtime.resolve())
 
     def test_runtime_subprocess_cwd_fallback_is_disabled_in_strict_mode(self) -> None:
         runtime = Path(tempfile.gettempdir()) / "scratch-mcp-runtime-fallback"
@@ -361,6 +432,13 @@ class SidecarSetupTests(unittest.TestCase):
                 if "--package-lock-only" in command:
                     (Path(kwargs["cwd"]) / "package-lock.json").write_text(
                         json.dumps({"lockfileVersion": 3, "packages": {}}),
+                        encoding="utf-8",
+                    )
+                if "ci" in command:
+                    installed = Path(kwargs["cwd"]) / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
                         encoding="utf-8",
                     )
                 return subprocess.CompletedProcess(
