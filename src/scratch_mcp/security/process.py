@@ -122,7 +122,16 @@ def build_linux_bubblewrap_command(
         bubblewrap_executable,
         "--die-with-parent",
         "--new-session",
-        "--unshare-all",
+        # Do not use --unshare-all here: bubblewrap currently treats its
+        # user namespace as best-effort. A real user namespace is required,
+        # and the sandbox must not be able to create nested user namespaces.
+        "--unshare-user",
+        "--unshare-ipc",
+        "--unshare-pid",
+        "--unshare-net",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--disable-userns",
         "--ro-bind", "/usr", "/usr",
     ]
     for system_path in ("/bin", "/sbin", "/lib", "/lib64"):

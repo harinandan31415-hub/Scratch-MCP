@@ -35,7 +35,13 @@ class LinuxProcessSandboxCommandTests(unittest.TestCase):
                 os.close(descriptor)
 
         self.assertEqual(pass_fds, (descriptor,))
-        self.assertIn("--unshare-all", command)
+        for required_namespace in (
+            "--unshare-user", "--unshare-ipc", "--unshare-pid",
+            "--unshare-net", "--unshare-uts", "--unshare-cgroup-try",
+            "--disable-userns",
+        ):
+            self.assertIn(required_namespace, command)
+        self.assertNotIn("--unshare-all", command)
         self.assertIn("--new-session", command)
         self.assertIn("--die-with-parent", command)
         self.assertIn("--ro-bind", command)
@@ -94,6 +100,98 @@ class LinuxProcessSandboxCommandTests(unittest.TestCase):
                     )
             finally:
                 os.close(descriptor)
+
+
+
+class LinuxBubblewrapLiveIntegrationTests(unittest.TestCase):
+    """Exercise real bubblewrap boundaries; CI installs bwrap and requires this test."""
+
+    def test_live_sandbox_hides_host_and_network_but_keeps_staging_writable(self) -> None:
+        import shutil
+        import socket
+        import subprocess
+
+        if sys.platform != "linux":
+            self.skipTest("bubblewrap live integration is Linux-only")
+        bwrap = shutil.which("bwrap")
+        python = Path("/usr/bin/python3")
+        if not bwrap or not python.is_file():
+            if os.environ.get("SCRATCH_MCP_REQUIRE_LIVE_BWRAP") == "1":
+                self.fail("CI requires bubblewrap and /usr/bin/python3 for live sandbox validation")
+            self.skipTest("bubblewrap or the system Python interpreter is unavailable")
+
+        with tempfile.TemporaryDirectory(prefix="scratch-mcp-bwrap-live-") as temporary:
+            staging = Path(temporary) / "staging"
+            staging.mkdir()
+            host_file = Path.home() / f".scratch-mcp-host-probe-{os.getpid()}"
+            host_file.write_text("host-only", encoding="utf-8")
+            self.addCleanup(lambda: host_file.unlink(missing_ok=True))
+
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            self.addCleanup(listener.close)
+            port = listener.getsockname()[1]
+
+            probe = staging / "probe.sh"
+            probe.write_text(
+                "#!/bin/sh\n"
+                "set -eu\n"
+                "test ! -e \"$1\"\n"
+                "if env | grep -q '^SCRATCH_MCP_TEST_HOST_SECRET='; then exit 40; fi\n"
+                "test \"$HOME\" = /tmp\n"
+                "test ! -e \"/proc/$2\"\n"
+                "if touch /usr/.scratch-mcp-live-probe 2>/dev/null; then "
+                "rm -f /usr/.scratch-mcp-live-probe; exit 41; fi\n"
+                "printf sandbox-ok > /work/result.txt\n"
+                "python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(1)\n"
+                "try: s.connect((\"127.0.0.1\", int(sys.argv[1])))\n"
+                "except OSError: sys.exit(0)\n"
+                "sys.exit(42)' \"$3\"\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+
+            descriptor = os.open(
+                staging, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            )
+            try:
+                command, pass_fds = build_linux_bubblewrap_command(
+                    bubblewrap_executable=bwrap,
+                    npm_executable="/usr/bin/env",
+                    node_executable=str(python),
+                    staging_descriptor=descriptor,
+                )
+                # Replace only the final command. All namespace, mount,
+                # environment and descriptor arguments come from production code.
+                command = command[:command.index("--") + 1] + [
+                    "/bin/sh", "/work/probe.sh", str(host_file),
+                    str(os.getpid()), str(port),
+                ]
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    close_fds=True,
+                    shell=False,
+                    pass_fds=pass_fds,
+                    env={
+                        **os.environ,
+                        "SCRATCH_MCP_TEST_HOST_SECRET": "must-not-cross-boundary",
+                    },
+                )
+            finally:
+                os.close(descriptor)
+
+            self.assertEqual(
+                result.returncode,
+                0,
+                msg=f"bubblewrap integration failed: stdout={result.stdout!r} stderr={result.stderr!r}",
+            )
+            self.assertEqual((staging / "result.txt").read_text(encoding="utf-8"), "sandbox-ok")
+            self.assertEqual(host_file.read_text(encoding="utf-8"), "host-only")
 
 
 if __name__ == "__main__":

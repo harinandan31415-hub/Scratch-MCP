@@ -139,7 +139,15 @@ jobs:
           cp /tmp/v4-tool-names.txt artifacts/v4-baseline/tool-names.txt
           cp /tmp/v4-resource-uris.txt artifacts/v4-baseline/resource-uris.txt
 
+      - name: Install bubblewrap for live sandbox regression
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes bubblewrap
+          bwrap --version
+
       - name: Test contract extraction and CLI stability
+        env:
+          SCRATCH_MCP_REQUIRE_LIVE_BWRAP: "1"
         run: PYTHONPATH=src python -m unittest discover -s tests -v
 
       - name: Run the existing v4 self-test
