@@ -402,6 +402,106 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                     LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
 
 
+
+    def test_project_edit_transactions_are_bound_to_owner_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl(
+                    "begin", path=str(project_path), owner_scope="owner:alpha"
+                )
+                transaction_id = begun["transaction_id"]
+                try:
+                    with self.assertRaisesRegex(
+                        ValueError, "Unknown or expired transaction_id"
+                    ):
+                        LEGACY._impl_project_edit(
+                            "rollback",
+                            transaction_id=transaction_id,
+                            owner_scope="owner:beta",
+                        )
+                    self.assertIn(transaction_id, LEGACY._EDIT_SESSIONS)
+                    self.assertEqual(
+                        LEGACY._EDIT_SESSIONS[transaction_id]["owner_scope"],
+                        "owner:alpha",
+                    )
+                    rolled_back = LEGACY._impl_project_edit(
+                        "rollback",
+                        transaction_id=transaction_id,
+                        owner_scope="owner:alpha",
+                    )
+                    self.assertEqual(rolled_back["status"], "rolled_back")
+                    self.assertNotIn(transaction_id, LEGACY._EDIT_SESSIONS)
+                finally:
+                    pending = LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
+                    if pending is not None:
+                        LEGACY._edit_cleanup(pending)
+
+    def test_request_owner_scope_ignores_client_supplied_identity_hints(self) -> None:
+        from types import SimpleNamespace
+
+        anonymous_http = SimpleNamespace(
+            headers={"x-client-id": "spoofed-client"},
+            request_context=SimpleNamespace(meta={"client_id": "spoofed-meta"}),
+        )
+        with patch.object(
+            LEGACY,
+            "_get_authenticated_mcp_access_token",
+            return_value=None,
+            create=True,
+        ):
+            with self.assertRaises(PermissionError):
+                LEGACY._request_owner_scope(anonymous_http)
+
+        token = SimpleNamespace(
+            client_id="scratch-editor",
+            subject="user-17",
+            resource="https://scratch-mcp.example",
+            claims={"iss": "https://identity.example", "sub": "user-17"},
+        )
+        authenticated = SimpleNamespace(
+            headers={"x-client-id": "not-an-identity"},
+            request_context=SimpleNamespace(meta={"client_id": "also-not-an-identity"}),
+        )
+        with patch.object(
+            LEGACY,
+            "_get_authenticated_mcp_access_token",
+            return_value=token,
+            create=True,
+        ):
+            owner = LEGACY._request_owner_scope(authenticated)
+            self.assertEqual(owner, LEGACY._request_owner_scope(authenticated))
+
+            other_user = SimpleNamespace(
+                client_id="scratch-editor",
+                subject="user-18",
+                resource="https://scratch-mcp.example",
+                claims={"iss": "https://identity.example", "sub": "user-18"},
+            )
+            with patch.object(
+                LEGACY,
+                "_get_authenticated_mcp_access_token",
+                return_value=other_user,
+            ):
+                self.assertNotEqual(owner, LEGACY._request_owner_scope(authenticated))
+
+    def test_stdio_owner_scope_is_process_local(self) -> None:
+        from types import SimpleNamespace
+
+        context = SimpleNamespace(headers=None)
+        first = LEGACY._request_owner_scope(context)
+        second = LEGACY._request_owner_scope(context)
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("stdio:"))
+
+
     def test_project_edit_commit_reports_cleanup_pending_after_save(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             workspace = Path(td) / "workspace"
