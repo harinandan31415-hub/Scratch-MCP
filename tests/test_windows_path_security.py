@@ -462,5 +462,24 @@ class WindowsPathSecurityTests(unittest.TestCase):
         self.assertFalse(work_dir.exists())
 
 
+    def test_runtime_directory_anchor_creation_holds_native_handle(self) -> None:
+        self._native_component_opener()
+        runtime = self.workspace / "runtime-root"
+        anchor = paths.open_directory_anchor(runtime, create=True)
+        self.addCleanup(anchor.close)
+        self.assertTrue(runtime.is_dir())
+        moved = self.outside / "moved-runtime-root"
+        try:
+            runtime.rename(moved)
+        except OSError:
+            moved_succeeded = False
+        else:
+            moved_succeeded = True
+        self.assertFalse(
+            moved_succeeded,
+            "The retained runtime-root handle must deny delete-sharing while setup uses it.",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

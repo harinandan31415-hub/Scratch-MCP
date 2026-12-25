@@ -154,5 +154,98 @@ class SidecarSetupTests(unittest.TestCase):
                 if child_name != "node_modules":
                     self.assertEqual(target.read_text(encoding="utf-8"), "outside sentinel")
 
+
+    def test_setup_rejects_runtime_root_symlink_escape_in_strict_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            external_file = outside / "keep.txt"
+            external_file.write_text("outside sentinel", encoding="utf-8")
+            runtime_link = workspace / "runtime"
+            try:
+                runtime_link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Directory symlinks are unavailable: {exc}")
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict("os.environ", env, clear=False):
+                client = LEGACY.NodeSidecarClient(str(runtime_link))
+                with self.assertRaises(PermissionError):
+                    client.setup(install=False)
+
+            self.assertEqual(external_file.read_text(encoding="utf-8"), "outside sentinel")
+            self.assertFalse((outside / "sidecar.js").exists())
+
+    def test_setup_rejects_runtime_parent_symlink_swap_after_authorization(self) -> None:
+        import os
+        import scratch_mcp.security.paths as paths
+
+        if not paths.descriptor_relative_io_available():
+            self.skipTest("This race test requires POSIX descriptor-relative directory handles")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            outside = base / "outside"
+            workspace.mkdir()
+            outside.mkdir()
+            parent = workspace / "runtime-parent"
+            parent.mkdir()
+            outside_parent = outside / "runtime-parent"
+            outside_parent.mkdir()
+            runtime = parent / "sidecar"
+            moved_parent = workspace / "runtime-parent-original"
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            original_open = paths._open_directory_fd
+            swapped = False
+
+            def swap_parent_before_open(path, *, create=False, create_mode=0o777):
+                nonlocal swapped
+                if Path(path) == runtime and not swapped:
+                    parent.rename(moved_parent)
+                    parent.symlink_to(outside_parent, target_is_directory=True)
+                    swapped = True
+                return original_open(
+                    path, create=create, create_mode=create_mode
+                )
+
+            with patch.dict("os.environ", env, clear=False):
+                client = LEGACY.NodeSidecarClient(str(runtime))
+                with patch.object(
+                    paths, "_open_directory_fd", side_effect=swap_parent_before_open
+                ):
+                    with self.assertRaises((PermissionError, OSError)):
+                        client.setup(install=False)
+
+            self.assertTrue(swapped)
+            self.assertFalse((outside_parent / "sidecar.js").exists())
+            self.assertFalse((outside_parent / "package.json").exists())
+
+    def test_setup_creates_runtime_root_through_directory_handles(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            runtime = base / "missing" / "runtime" / "sidecar"
+            client = LEGACY.NodeSidecarClient(str(runtime))
+            with patch.object(
+                Path, "mkdir",
+                side_effect=AssertionError("runtime setup must not use Path.mkdir"),
+            ):
+                result = client.setup(install=False)
+
+            self.assertTrue(runtime.is_dir())
+            self.assertTrue((runtime / "sidecar.js").is_file())
+            self.assertTrue((runtime / "package.json").is_file())
+            self.assertEqual(Path(result["runtime_dir"]), runtime)
+            if os.name == "posix":
+                self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+
 if __name__ == "__main__":
     unittest.main()
