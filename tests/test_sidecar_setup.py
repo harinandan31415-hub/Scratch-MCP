@@ -68,6 +68,8 @@ class SidecarSetupTests(unittest.TestCase):
                 Path(result["runtime_dir"]) / "sidecar.js"
             ).read_text(encoding="utf-8")
             self.assertIn("globalThis.DOMParser = DOMParser", generated_sidecar)
+            self.assertIn("globalThis.window = parseHTML(", generated_sidecar)
+            self.assertIn("globalThis.location = new URL(", generated_sidecar)
 
     def test_penguinmod_vm_rejects_a_moving_branch_or_short_commit(self) -> None:
         for ref in ("develop", "b57dd370602d", "not-a-commit"):

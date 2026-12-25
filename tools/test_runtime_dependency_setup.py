@@ -104,7 +104,7 @@ def main() -> int:
         node_probe = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { DOMParser } = require('linkedom');
+const { DOMParser, parseHTML } = require('linkedom');
 assert.equal(typeof DOMParser, 'function', 'LinkeDOM must export DOMParser');
 const xmlDocument = new DOMParser().parseFromString(
   '<xml><block type="test"><value name="ARG"><shadow type="math_number"/></value></block></xml>',
@@ -119,6 +119,17 @@ const parsedValue = xmlDocument.querySelector('[type="test"] > value');
 assert.equal(parsedValue.getAttribute('name'), 'ARG');
 assert.equal(parsedValue.getElementsByTagName('shadow').length, 1);
 globalThis.DOMParser = DOMParser;
+if (typeof globalThis.window === 'undefined') {
+  globalThis.window = parseHTML('<!doctype html><html><head></head><body></body></html>');
+}
+if (typeof globalThis.document === 'undefined' && globalThis.window.document) {
+  globalThis.document = globalThis.window.document;
+}
+if (typeof globalThis.location === 'undefined') {
+  globalThis.location = new URL('https://scratch-mcp.invalid/');
+}
+assert.equal(typeof location.search, 'string', 'location.search must be available');
+assert.equal(typeof window.location.href, 'string', 'window.location.href must be available');
 const ScratchVM = require('scratch-vm');
 const PenguinModVM = require('penguinmod-vm');
 const scratchVmInstance = new ScratchVM();

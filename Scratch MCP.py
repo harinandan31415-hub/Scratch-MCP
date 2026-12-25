@@ -3850,12 +3850,23 @@ let allowedExtensionUrls = new Set();
 
 function loadVM(engine) {
   const pkg = engine === 'penguinmod' ? 'penguinmod-vm' : 'scratch-vm';
-  if (engine === 'penguinmod' && typeof globalThis.DOMParser === 'undefined') {
-    const { DOMParser } = require('linkedom');
-    if (typeof DOMParser !== 'function') {
-      throw new Error('The PenguinMod Node runtime requires a DOMParser implementation.');
+  if (engine === 'penguinmod') {
+    const { DOMParser, parseHTML } = require('linkedom');
+    if (typeof globalThis.DOMParser === 'undefined') {
+      if (typeof DOMParser !== 'function') {
+        throw new Error('The PenguinMod Node runtime requires a DOMParser implementation.');
+      }
+      globalThis.DOMParser = DOMParser;
     }
-    globalThis.DOMParser = DOMParser;
+    if (typeof globalThis.window === 'undefined') {
+      globalThis.window = parseHTML('<!doctype html><html><head></head><body></body></html>');
+    }
+    if (typeof globalThis.document === 'undefined' && globalThis.window.document) {
+      globalThis.document = globalThis.window.document;
+    }
+    if (typeof globalThis.location === 'undefined') {
+      globalThis.location = new URL('https://scratch-mcp.invalid/');
+    }
   }
   const VirtualMachine = require(pkg);
   const instance = new VirtualMachine();
