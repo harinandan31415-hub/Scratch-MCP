@@ -297,34 +297,16 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install bubblewrap and expose Node/npm beneath /usr
+      - name: Install bubblewrap and system Node.js/npm beneath /usr
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes bubblewrap
+          sudo apt-get install --no-install-recommends --yes bubblewrap nodejs npm
           bwrap --version
-
-          NODE_BIN="$(readlink -f "$(command -v node)")"
-          NODE_BIN_DIR="$(dirname "$NODE_BIN")"
-          NPM_SOURCE="$(readlink -f "$NODE_BIN_DIR/../lib/node_modules/npm")"
-          test -x "$NODE_BIN"
-          test -d "$NPM_SOURCE"
-          sudo install -d /usr/local/lib/node_modules /usr/local/bin
-          sudo cp -a "$NPM_SOURCE" /usr/local/lib/node_modules/npm
-          sudo install -m 0755 "$NODE_BIN" /usr/local/bin/node
-          sudo tee /usr/local/bin/npm >/dev/null <<'EOF'
-          #!/bin/sh
-          exec /usr/local/bin/node /usr/local/lib/node_modules/npm/bin/npm-cli.js "$@"
-          EOF
-          sudo chmod 0755 /usr/local/bin/npm
-          echo "/usr/local/bin" >> "$GITHUB_PATH"
-          /usr/local/bin/node --version
-          /usr/local/bin/npm --version
+          node --version
+          npm --version
+          NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+          test "$NODE_MAJOR" -ge 20
 
       - name: Install pinned MCP SDK needed to import Scratch MCP
         run: python -m pip install "mcp==2.4.1"
