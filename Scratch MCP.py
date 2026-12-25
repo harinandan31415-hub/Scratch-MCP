@@ -9264,7 +9264,7 @@ def build_server() -> Any:
         allow_remote_extensions: bool = False,
         allowed_extension_urls: Optional[list[str]] = None,
     ) -> dict[str, Any]:
-        """Load a project; optional remote extensions are restricted to exact host-trusted project URLs."""
+        """Load an .sb3/.pmp into the VM. engine: 'auto' (Node if ready, else built-in), 'builtin', 'turbowarp', or 'penguinmod'."""
         global ACTIVE_VM_ENGINE
         use_engine = engine
         if engine == "auto":
@@ -9465,7 +9465,7 @@ def build_server() -> Any:
 
     @mcp.tool()
     def vm_screenshot(path: str, output_png: str, frames: int = 5, allow_remote_extensions: bool = False) -> dict[str, Any]:
-        """Render a PNG; remote extensions are disabled unless their exact URLs are host-trusted."""
+        """Render the project stage via @turbowarp/scaffolding in headless Playwright Chromium and save a PNG screenshot."""
         project_path = ensure_file_path(path)
         project_data, _, _ = _load_project_json_cached(str(project_path))
         allowed_urls = _trusted_extension_urls_for_project(
