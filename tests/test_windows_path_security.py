@@ -100,6 +100,50 @@ class WindowsPathSecurityTests(unittest.TestCase):
         self.assertTrue(swapped)
         self.assertEqual(external.read_bytes(), b"external secret")
 
+    def test_open_directory_handle_blocks_parent_rename_outside_workspace(self) -> None:
+        original_open = self._native_component_opener()
+        parent = self.workspace / "projects"
+        parent.mkdir()
+        target = parent / "project.sb3"
+        target.write_bytes(b"workspace project")
+        moved_parent = self.outside / "moved-projects"
+        moved = False
+
+        def move_after_directory_open(
+            parent_handle, name, *, directory, create=False, writable=False
+        ):
+            nonlocal moved
+            handle = original_open(
+                parent_handle,
+                name,
+                directory=directory,
+                create=create,
+                writable=writable,
+            )
+            if name == parent.name and directory and not moved:
+                try:
+                    parent.rename(moved_parent)
+                    moved = True
+                except OSError:
+                    moved = False
+            return handle
+
+        with patch.object(
+            paths,
+            "_windows_open_relative_component",
+            side_effect=move_after_directory_open,
+        ):
+            with paths.open_authorized_file(target) as stream:
+                self.assertEqual(stream.read(), b"workspace project")
+
+        self.assertFalse(
+            moved,
+            "An open workspace directory handle must prevent its parent from "
+            "being renamed outside the authorized workspace during the operation.",
+        )
+        self.assertTrue(target.is_file())
+
+
     def test_parent_reparse_swap_after_authorization_is_rejected(self) -> None:
         original_open = self._native_component_opener()
         parent = self.workspace / "projects"
