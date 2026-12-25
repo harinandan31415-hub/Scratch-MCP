@@ -12,6 +12,7 @@ from scratch_mcp.security.paths import (
     atomic_output_file,
     descriptor_relative_io_available,
     exclusive_output_file,
+    native_windows_handle_io_available,
     open_authorized_file,
     path_policy_status,
     resolve_configured_path,
@@ -147,15 +148,17 @@ class PathPolicyTests(unittest.TestCase):
         self.assertEqual(status["mode"], "strict")
         self.assertTrue(status["enforced"])
         self.assertTrue(status["roots_valid"])
-        self.assertEqual(
-            status["filesystem_io_backend"],
+        expected_backend = (
             "posix_descriptor_relative"
             if descriptor_relative_io_available()
-            else "best_effort_path_identity",
+            else "windows_handle_relative"
+            if os.name == "nt" and native_windows_handle_io_available()
+            else "best_effort_path_identity"
         )
+        self.assertEqual(status["filesystem_io_backend"], expected_backend)
         self.assertEqual(
             status["handle_relative_io_available"],
-            descriptor_relative_io_available(),
+            expected_backend != "best_effort_path_identity",
         )
 
 
