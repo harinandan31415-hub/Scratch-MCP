@@ -72,3 +72,9 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Fix commit 3fc1e49 passes the canonical source path to sb2gs and sets cwd to its authorized parent. The optional output directory continues to be separately passed through ensure_file_path(). The goboscript build path already uses the authorized project directory as cwd.
 - Final push run 51733137470 and PR-synchronize run 51733142646 passed with 96 tests and all compile, CLI, frozen v4 contract, legacy self-test, deterministic bundle, and generated-bundle self-test gates.
 - Remaining filesystem work: some export helpers still write directly to authorized output paths rather than using one atomic-output helper, and path-based canonicalize-then-open/replace sequences still have TOCTOU races. The full audit remains open. Validation used GitHub Actions; no local checkout was available.
+
+
+## 2026-12-25 — Python 3.11 reparse-point fallback coverage
+
+- Added a platform-independent test that supplies synthetic lstat metadata with the Windows FILE_ATTRIBUTE_REPARSE_POINT bit set and verifies the directory-entry filter rejects it. This covers the junction/reparse-point fallback on the project's Python 3.11 CI baseline without requiring a Windows junction to be created on the runner.
+- Coverage commit 638461d passed push run 51733395923 and PR-synchronize run 51733402397. Both completed the full regression workflow with 97 tests, frozen v4 contract/CLI checks, legacy self-test, deterministic bundle build, and generated-bundle self-test.
