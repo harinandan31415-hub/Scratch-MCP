@@ -28,11 +28,13 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 ## Network and extensions
 
 - No remote extension loads by default.
-- Parse and canonicalize URLs; allow only documented schemes and exact approved destinations.
-- Reject local files, data URLs, loopback, private/link-local networks, metadata-service destinations, and unsafe redirects unless a specifically reviewed use case requires them.
-- Apply network policy at connection time, not just when examining the initial URL string.
-- Screenshot and packaging workflows must not silently fetch project-controlled external resources.
-- Record extension IDs, URLs, trust state, and the approval decision in the operation report.
+- Custom extension registration requires an explicit request plus exact host-owned trust configured through SCRATCH_MCP_TRUSTED_EXTENSION_URLS, a JSON array of public HTTP(S) URLs. Empty configuration trusts nothing; malformed configuration fails closed; inline data URLs cannot be trusted.
+- Model-provided approved_by_user and allow_unsandboxed fields are not trust grants. allow_unsandboxed expresses that the custom extension operation was requested; the host policy makes the authorization decision.
+- VM loading and screenshots pass only URLs that are both registered in the project and exactly trusted by the host. Model-provided allowed_extension_urls can narrow the set, never expand it. The Node sidecar receives allowRemoteExtensions=false.
+- HTTPS is required by default. HTTP additionally requires SCRATCH_MCP_ALLOW_INSECURE_EXTENSION_HTTP=true and an exact host-policy entry.
+- Parse and validate URLs; reject credentials, local/internal hosts, non-global literal IPs, malformed host forms, controls, and unsafe schemes.
+- Apply network policy at connection time, not just when examining the initial URL string. Exact starting-URL trust is implemented; redirect and DNS-rebinding enforcement for real extension fetches remains open.
+- Screenshot rendering blocks arbitrary network requests and uses the same exact host-trusted extension set. Record extension IDs, URLs, trust state, and the approval decision in the operation report.
 
 ## Process and runtime isolation
 
@@ -55,7 +57,7 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 ## Edit safety and recovery
 
 - Default to preview before committing broad or destructive changes.
-- Use transactions, optimistic concurrency, per-project locks, unique backups, and verified restore. Project-edit fingerprint verification and atomic replacement share one canonical-path lock; automatic and manual backup copies are created exclusively and SHA-256 verified before use. Project-edit fingerprint verification and atomic replacement share one canonical-path lock; automatic and manual backup copies are created exclusively and SHA-256 verified before use.
+- Use transactions, optimistic concurrency, per-project locks, unique backups, and verified restore. Project-edit fingerprint verification and atomic replacement share one canonical-path lock; automatic and manual backup copies are created exclusively and SHA-256 verified before use.
 - Keep original project bytes until the replacement has been written and verified.
 - Preserve unknown project fields and archive members.
 - Record a concise audit trail: project fingerprint, operation list, validation outcome, tests, backup, and commit result.

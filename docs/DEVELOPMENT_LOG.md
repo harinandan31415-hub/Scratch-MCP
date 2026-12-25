@@ -34,4 +34,15 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Added test-first cases for symlink escapes at sidecar.js, package.json, package-lock.json, and node_modules beneath a configured runtime directory.
 - Added a sidecar child-path resolver that canonicalizes fixed runtime children and rejects resolved paths outside the runtime root.
 - Apply the resolver before generating sidecar/package files, checking lockfile/dependency paths, determining readiness, or launching Node.
-- CI validation is pending for this change; the wider filesystem audit remains open.
+- Test-only commit dcbfc91 reproduced all four sidecar-child symlink escapes in GitHub Actions run 51730570243.
+- Fix commit 28730e0 passed push run 51730670766 and PR-synchronize run 51730677780. Both full workflows passed with 88 unit tests, v4 CLI/contract checks, the legacy self-test, deterministic bundle build, and bundle self-test.
+- The wider filesystem audit remains open, especially process working directories and TOCTOU boundaries.
+
+## 2026-12-25 — Host-owned extension trust policy
+
+- Added test-first coverage for exact host-level URL trust, malformed/unsafe trust configuration, model-supplied approval bypass, and runtime allowlist narrowing. The tests failed on test-only commit 9d317d3 as expected.
+- Added SCRATCH_MCP_TRUSTED_EXTENSION_URLS as a host-owned JSON array of exact public HTTP(S) URLs. Unset/empty policy trusts nothing; malformed policy fails closed; data URLs cannot be trusted.
+- Custom extension registration now requires both an explicit allow_unsandboxed request and exact host trust. The request boolean is intent only; approved_by_user is ignored as an authorization source.
+- VM loading and screenshots only pass URLs that are both present in the project and exact matches in the host trust policy. The sidecar never receives allowRemoteExtensions=true. allowed_extension_urls can narrow trusted project URLs but cannot add trust.
+- Fix commit f860313 passed push run 51731144782 and PR-synchronize run 51731150865: 92 tests, v4 CLI/contract checks, legacy self-test, deterministic bundle build, and generated bundle self-test all passed.
+- Remaining network risks: DNS rebinding and redirects during real extension fetch still need connection-time enforcement.

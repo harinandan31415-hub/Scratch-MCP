@@ -29,7 +29,8 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Make automatic/manual backup names collision-resistant and verify copied bytes.
 - [x] Add focused strict-workspace, concurrent-commit, and backup-integrity regression tests.
 - [ ] Audit every path-bearing operation: source, output, import/export, backups, notes, checkpoints, temporary files, and sidecar runtime directories.
-- [ ] Replace model-controlled approval booleans for unsandboxed extensions with a genuine user authorization mechanism and persistent trust policy.
+- [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
+- [ ] Enforce remote-extension redirect and DNS/network policy at connection time.
 - [ ] Scope runtime and transaction state to clients/projects; eliminate cross-client interference.
 - [ ] Add the remaining adversarial, interruption, rollback, and cross-client integration tests.
 
