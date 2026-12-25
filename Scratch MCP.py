@@ -4039,10 +4039,9 @@ function installNetworkEgressGuards(scope, guardSource) {
         const moduleWorker = workerOptions.type === 'module';
         const workerBootstrap =
           '(' + guardSource + ')(self, ' + JSON.stringify(guardSource) + ');\n' +
-          'self.postMessage({__scratchMcpEgressGuardReady: true});\n' +
           (moduleWorker
-            ? 'import(' + JSON.stringify(resolvedUrl) + ');\n'
-            : 'importScripts(' + JSON.stringify(resolvedUrl) + ');\n');
+            ? 'import(' + JSON.stringify(resolvedUrl) + ').finally(() => URL.revokeObjectURL(location.href));\n'
+            : 'try { importScripts(' + JSON.stringify(resolvedUrl) + '); } finally { URL.revokeObjectURL(location.href); }\n');
         const bootstrapUrl = scope.URL.createObjectURL(
           new scope.Blob([workerBootstrap], {type: 'text/javascript'})
         );
@@ -4052,13 +4051,6 @@ function installNetworkEgressGuards(scope, guardSource) {
             scope.URL.revokeObjectURL(bootstrapUrl);
           } catch (_) {}
         };
-        const onBootstrapReady = (event) => {
-          if (event.data && event.data.__scratchMcpEgressGuardReady === true) {
-            worker.removeEventListener('message', onBootstrapReady);
-            releaseBootstrap();
-          }
-        };
-        worker.addEventListener('message', onBootstrapReady);
         worker.addEventListener('error', releaseBootstrap, {once: true});
         const originalTerminate = worker.terminate.bind(worker);
         worker.terminate = () => {
