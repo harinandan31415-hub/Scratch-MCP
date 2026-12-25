@@ -128,6 +128,10 @@ def _function_contract(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str
     parameters = [
         _parameter_contract(arg, defaults.get(arg.arg))
         for arg in positional + list(args.kwonlyargs)
+        if not (
+            arg.arg in {"ctx", "context"}
+            and _name(arg.annotation).rsplit(".", 1)[-1] in {"Context", "MCPContext"}
+        )
     ]
     properties: dict[str, Any] = {}
     required: list[str] = []
