@@ -10,7 +10,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next. Latest filesystem implementation commit: 8220d1e1c66032c4457f7cf899ec1a524af560d77e62ec11d94dd02429540be0 (subsequent documentation commits update this branch).
+- Current working branch: v5-next. Latest filesystem implementation commit: 08eb3536d76a7ac4988138cceae1a2ec03681a8828f1af3f29e2b5a424bb479d (subsequent documentation commits update this branch).
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
@@ -39,7 +39,7 @@ The modular Python package is canonical. The historic single-file implementation
 - Ten Python files exist under src/scratch_mcp/, but the whole application has not yet been migrated to the package.
 - Existing extracted areas include archive/path/URL security, project indexing, pseudocode rendering, semantic diffing, and similarity.
 - The import/export follow-up routes `.sprite3`, project-report, stage-SVG, extracted-asset, and generated-WAV exports through the shared atomic-output stream. `.sprite3` output is CRC-checked before publication.
-- `.sprite3` imports and costume/sound/font source-file imports now consume authorized open handles. This closes the tested final-component symlink swap on supported POSIX systems; the non-POSIX fallback remains best-effort.
+- `.sprite3` imports and costume/sound/font source-file imports now consume authorized open handles. POSIX uses descriptor-relative no-follow operations; Windows uses the native handle-relative backend. Other platforms without the required primitives retain a best-effort fallback.
 - The v5 regression workflow builds and tests an optional portable bundle. This must not remain an architectural requirement.
 
 ## Completed reliability and security findings
@@ -53,28 +53,27 @@ The modular Python package is canonical. The historic single-file implementation
 - Test-first commits reproduced the transaction race, timestamp collision, notes/backup symlink escapes, sidecar child symlink escapes, model-only extension trust bypass, folder-scan traversal/symlink escapes, checkpoint-listing symlink metadata exposure, and an implicit decompiler working directory before their fixes.
 - Checkpoint listings skip symbolic links and Windows reparse-point entries; each returned checkpoint is resolved, authorized, confined to the canonical backup directory, and required to be a regular file.
 - The sb2gs decompiler now runs with cwd set to the canonical authorized source project's parent. Goboscript build already used its authorized project directory; npm/Node sidecar work is rooted in the host-configured runtime directory.
-- On supported POSIX systems, project archive reads, atomic project saves, and backup creation now use descriptor-relative, no-follow filesystem operations. `ProjectStore.load()` consumes the opened authorized handle; `save_atomic()` writes and verifies a temporary archive before same-directory descriptor-relative rename; backups use an authorized open source and exclusive destination creation with SHA-256 verification.
-- On non-POSIX systems the helpers reauthorize and compare the opened file identity, but this is a best-effort fallback and does not fully eliminate ancestor-directory/reparse-point races. Native Windows handle-relative/reparse-point protection remains open.
+- On supported POSIX systems, project archive reads, atomic project saves, and backup creation use descriptor-relative, no-follow filesystem operations. `ProjectStore.load()` consumes the opened authorized handle; `save_atomic()` writes and verifies a temporary archive before same-directory descriptor-relative rename; backups use an authorized open source and exclusive destination creation with SHA-256 verification.
+- On Windows, `open_authorized_file()`, `atomic_output_file()`, and `exclusive_output_file()` use native relative opens from retained directory handles. Every directory component is opened with reparse-point processing disabled and checked from its opened handle; retained directory handles deny delete-sharing so those directories cannot be moved or renamed while the operation is active. Atomic outputs are published with `NtSetInformationFile` using a relative parent handle; cleanup is handle-based. Strict workspace mode refuses the weaker fallback if the native API is unavailable.
+- `path_policy_status()` reports `posix_descriptor_relative`, `windows_handle_relative`, or `best_effort_path_identity`. The native Windows guarantees apply to the shared helpers, not every remaining direct write in the legacy server; notes and runtime-managed paths still need review. Platforms lacking both native backends remain best-effort.
 - The Python 3.11 Windows reparse-point fallback is covered by a mocked lstat result carrying FILE_ATTRIBUTE_REPARSE_POINT, so this branch is tested in the Linux CI environment too.
 - Folder scans now reject path separators, absolute/drive-qualified patterns, and `.`/`..`; recursively walk only ordinary child directories; skip symlinked files/directories and junctions; and authorize matched files beneath the selected root. Both push and PR Actions runs passed after the fix.
-- Latest confirmed filesystem validation after the import/export stream audit: push run 51736209395 and PR-synchronize run 51736215345 both passed 104 unit tests, frozen v4 CLI/source-contract checks, the legacy self-test, deterministic bundle generation, and generated-bundle self-test. Validation was performed by GitHub Actions; no local test execution was performed.
+- Latest confirmed filesystem validation after the native Windows backend: push run 51738447848 and PR-synchronize run 51738453612 both passed. The Ubuntu compatibility job ran 104 tests and passed frozen v4 CLI/source-contract checks, the legacy self-test, deterministic bundle generation, and generated-bundle self-test. The Windows job passed 12 native filesystem tests and 21 shared path-policy tests. Validation was performed by GitHub Actions; no local tests were run.
 
 ## Remaining engineering concerns
 
-1. Implement native Windows handle-relative and reparse-point protections. The non-POSIX identity-check fallback does not fully eliminate ancestor-directory or reparse-point races; do not claim cross-platform TOCTOU coverage until native Windows behavior is implemented and tested.
-2. Continue auditing remaining direct writes outside user-facing exporters, especially notes and runtime-managed setup files, and add platform-specific race tests.
-2. Implement native Windows handle-relative/no-follow operations. The current non-POSIX identity-check fallback is not a complete defense against parent-directory/reparse-point races.
-3. Enforce extension redirect and DNS/network policy at connection time. Current host trust approves exact starting URLs but does not fully prevent redirects or DNS rebinding during real extension fetches.
-4. Runtime state is process-global (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE). Multi-client HTTP use needs client/project-scoped sessions and transaction ownership.
-5. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by the current built-in self-tests.
+1. Finish the direct-write filesystem audit, especially project notes and runtime-managed sidecar/setup files. The native Windows backend is used by the shared authorized-input, atomic-output, and exclusive-output helpers; not every legacy filesystem call has yet been routed through them.
+2. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary. Exact starting-URL trust does not prevent redirects or DNS changes during a fetch.
+3. Replace process-global runtime state (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE) with client/project-scoped sessions and explicit transaction ownership.
+4. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by the current built-in self-tests.
 
 ## Next task order
 
-1. Implement native Windows handle-relative/no-follow filesystem operations and reparse-point protections, with native Windows CI coverage.
-2. Continue the remaining direct-write audit outside user-facing exports, then enforce redirect and DNS-rebinding protections at the actual extension connection boundary.
+1. Complete the remaining direct-write audit and route eligible notes/runtime setup writes through shared authorized and atomic helpers.
+2. Enforce connection-time redirect and DNS-rebinding protections for extension fetches.
 3. Design client/project-scoped runtime sessions and transaction ownership.
-4. Extract project persistence and editing services into src/scratch_mcp/ with compatibility wrappers and parity tests.
-5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and continue complete editor-parity coverage.
+4. Continue modular extraction of project persistence/editing behind compatibility adapters and parity tests.
+5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
 
 ## Working rules
 
