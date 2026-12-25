@@ -71,13 +71,18 @@ class WindowsPathSecurityTests(unittest.TestCase):
         external.write_bytes(b"external secret")
         swapped = False
 
-        def swap_before_component_open(parent_handle, name, *, directory):
+        def swap_before_component_open(
+            parent_handle, name, *, directory, create=False, writable=False
+        ):
             nonlocal swapped
             if name == target.name and not directory and not swapped:
                 swapped = True
                 target.unlink()
                 self._create_file_symlink(target, external)
-            return original_open(parent_handle, name, directory=directory)
+            return original_open(
+                parent_handle, name, directory=directory,
+                create=create, writable=writable,
+            )
 
         with patch.object(
             paths, "_windows_open_relative_component", side_effect=swap_before_component_open
@@ -102,13 +107,18 @@ class WindowsPathSecurityTests(unittest.TestCase):
         moved_parent = self.workspace / "projects-authorized"
         swapped = False
 
-        def swap_before_component_open(parent_handle, name, *, directory):
+        def swap_before_component_open(
+            parent_handle, name, *, directory, create=False, writable=False
+        ):
             nonlocal swapped
             if name == parent.name and directory and not swapped:
                 swapped = True
                 parent.rename(moved_parent)
                 self._create_directory_symlink(parent, external)
-            return original_open(parent_handle, name, directory=directory)
+            return original_open(
+                parent_handle, name, directory=directory,
+                create=create, writable=writable,
+            )
 
         with patch.object(
             paths, "_windows_open_relative_component", side_effect=swap_before_component_open
@@ -119,6 +129,126 @@ class WindowsPathSecurityTests(unittest.TestCase):
 
         self.assertTrue(swapped)
         self.assertEqual(outside_file.read_bytes(), b"external secret")
+
+
+    def test_atomic_output_replaces_existing_destination(self) -> None:
+        self._native_component_opener()
+        destination = self.workspace / "export.bin"
+        destination.write_bytes(b"old complete output")
+
+        with paths.atomic_output_file(destination) as stream:
+            stream.write(b"new complete output")
+
+        self.assertEqual(destination.read_bytes(), b"new complete output")
+        self.assertFalse(any(self.workspace.glob(".export.bin.*.tmp")))
+
+    def test_atomic_output_failure_preserves_previous_destination(self) -> None:
+        self._native_component_opener()
+        destination = self.workspace / "export.bin"
+        destination.write_bytes(b"old complete output")
+
+        with self.assertRaisesRegex(RuntimeError, "injected export failure"):
+            with paths.atomic_output_file(destination) as stream:
+                stream.write(b"partial replacement")
+                raise RuntimeError("injected export failure")
+
+        self.assertEqual(destination.read_bytes(), b"old complete output")
+        self.assertFalse(any(self.workspace.glob(".export.bin.*.tmp")))
+
+    def test_atomic_output_rejects_parent_reparse_swap_after_authorization(self) -> None:
+        original_open = self._native_component_opener()
+        parent = self.workspace / "exports"
+        parent.mkdir()
+        external = self.outside / "exports"
+        external.mkdir()
+        destination = parent / "project.sb3"
+        moved_parent = self.workspace / "exports-authorized"
+        swapped = False
+
+        def swap_before_component_open(
+            parent_handle, name, *, directory, create=False, writable=False
+        ):
+            nonlocal swapped
+            if name == parent.name and directory and not swapped:
+                swapped = True
+                parent.rename(moved_parent)
+                self._create_directory_symlink(parent, external)
+            return original_open(
+                parent_handle, name, directory=directory,
+                create=create, writable=writable,
+            )
+
+        with patch.object(
+            paths, "_windows_open_relative_component", side_effect=swap_before_component_open
+        ):
+            with self.assertRaises((PathPolicyError, OSError)):
+                with paths.atomic_output_file(destination) as stream:
+                    stream.write(b"must not escape")
+
+        self.assertTrue(swapped)
+        self.assertFalse((external / destination.name).exists())
+
+    def test_atomic_output_replaces_final_reparse_entry_without_following_target(self) -> None:
+        original_rename = self._native_component_opener()
+        del original_rename
+        self.assertTrue(callable(getattr(paths, "_windows_rename_handle", None)))
+        destination = self.workspace / "export.bin"
+        external = self.outside / "external.bin"
+        destination.write_bytes(b"old output")
+        external.write_bytes(b"external sentinel")
+        external_before = external.read_bytes()
+        swapped = False
+        rename = paths._windows_rename_handle
+
+        def swap_before_rename(file_handle, parent_handle, destination_name, *, replace_if_exists):
+            nonlocal swapped
+            if destination_name == destination.name and not swapped:
+                swapped = True
+                destination.unlink()
+                self._create_file_symlink(destination, external)
+            return rename(
+                file_handle, parent_handle, destination_name,
+                replace_if_exists=replace_if_exists,
+            )
+
+        with patch.object(paths, "_windows_rename_handle", side_effect=swap_before_rename):
+            with paths.atomic_output_file(destination) as stream:
+                stream.write(b"new export")
+
+        self.assertTrue(swapped)
+        self.assertFalse(destination.is_symlink())
+        self.assertEqual(destination.read_bytes(), b"new export")
+        self.assertEqual(external.read_bytes(), external_before)
+
+    def test_exclusive_output_refuses_existing_file_and_cleans_failed_creation(self) -> None:
+        self._native_component_opener()
+        existing = self.workspace / "backup.sb3"
+        existing.write_bytes(b"original")
+        with self.assertRaises(FileExistsError):
+            with paths.exclusive_output_file(existing) as stream:
+                stream.write(b"must not replace")
+        self.assertEqual(existing.read_bytes(), b"original")
+
+        failed = self.workspace / "failed-backup.sb3"
+        with self.assertRaisesRegex(RuntimeError, "injected backup failure"):
+            with paths.exclusive_output_file(failed) as stream:
+                stream.write(b"temporary backup")
+                raise RuntimeError("injected backup failure")
+        self.assertFalse(failed.exists())
+
+    def test_strict_mode_refuses_windows_path_fallback_when_native_api_is_unavailable(self) -> None:
+        target = self.workspace / "project.sb3"
+        target.write_bytes(b"project")
+        with patch.object(paths, "native_windows_handle_io_available", return_value=False):
+            with self.assertRaises(PathPolicyError):
+                with paths.open_authorized_file(target):
+                    pass
+            with self.assertRaises(PathPolicyError):
+                with paths.atomic_output_file(self.workspace / "output.bin"):
+                    pass
+            with self.assertRaises(PathPolicyError):
+                with paths.exclusive_output_file(self.workspace / "exclusive.bin"):
+                    pass
 
 
 if __name__ == "__main__":
