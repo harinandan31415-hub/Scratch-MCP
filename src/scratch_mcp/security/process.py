@@ -214,6 +214,7 @@ class _WindowsAppContainerDirectoryGrant:
         permissions: int,
         *,
         low_integrity: bool = False,
+        inherit: bool = True,
     ) -> None:
         import ctypes
         from ctypes import wintypes
@@ -360,10 +361,13 @@ class _WindowsAppContainerDirectoryGrant:
                 0,  # TRUSTEE_IS_UNKNOWN
                 ctypes.cast(appcontainer_sid, ctypes.c_void_p),
             )
+            inheritance_flags = (
+                0x00000001 | 0x00000002 if inherit else 0
+            )  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
             entry = ExplicitAccess(
                 int(permissions),
                 1,  # GRANT_ACCESS
-                0x00000001 | 0x00000002,  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                inheritance_flags,
                 trustee,
             )
             error = self._advapi32.SetEntriesInAclW(
@@ -635,6 +639,9 @@ def run_windows_appcontainer_process(
     system32 = system_root_path / "System32"
     if not (system32 / "cmd.exe").is_file():
         raise ProcessSandboxError("The Windows command interpreter is unavailable to AppContainer lifecycle hooks.")
+    system32 = system32.resolve(strict=True)
+    if system32 not in read_paths:
+        read_paths.append(system32)
 
     # A fresh moniker prevents another concurrent or previous invocation from
     # sharing this profile's package SID, private data, or temporary directory.
@@ -683,13 +690,21 @@ def run_windows_appcontainer_process(
         _ = inherited_environment
         del _
 
-        # Merge grants by canonical directory so each object is changed once.
-        grants: dict[str, tuple[pathlib.Path, int, bool]] = {}
+        # The Win32 loader and Node's realpath implementation inspect each
+        # path component from the volume root. Grant traversal + attributes on
+        # ancestors only (no directory listing and no inheritance), then grant
+        # read/execute or write access on the explicit roots below.
+        grants: dict[str, tuple[pathlib.Path, int, bool, bool]] = {}
         read_execute = 0x00120089 | 0x001200A0  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
         for path in read_paths:
             key = str(path).casefold()
             current = grants.get(key)
-            grants[key] = (path, read_execute | (current[1] if current else 0), bool(current and current[2]))
+            grants[key] = (
+                path,
+                read_execute | (current[1] if current else 0),
+                bool(current and current[2]),
+                True,
+            )
         # Keep read permissions on each writable tree, then add only the file
         # and subdirectory operations npm rebuild needs. Do not grant WRITE_DAC
         # or WRITE_OWNER to package lifecycle code.
@@ -703,13 +718,33 @@ def run_windows_appcontainer_process(
         for path in write_paths:
             key = str(path).casefold()
             current = grants.get(key)
-            grants[key] = (path, write_access | (current[1] if current else 0), True)
+            grants[key] = (
+                path,
+                write_access | (current[1] if current else 0),
+                True,
+                True,
+            )
+
+        traversal_access = 0x00000020 | 0x00000080 | 0x00100000  # TRAVERSE | READ_ATTRIBUTES | SYNCHRONIZE
+        for path in (*read_paths, *write_paths):
+            for parent_path in path.parents:
+                key = str(parent_path).casefold()
+                current = grants.get(key)
+                if current:
+                    grants[key] = (
+                        current[0], current[1] | traversal_access,
+                        current[2], current[3],
+                    )
+                else:
+                    grants[key] = (parent_path, traversal_access, False, False)
 
         with contextlib.ExitStack() as stack:
-            for path, permissions, low_integrity in grants.values():
+            for path, permissions, low_integrity, inherit in grants.values():
                 stack.enter_context(
                     _WindowsAppContainerDirectoryGrant(
-                        path, sid, permissions, low_integrity=low_integrity
+                        path, sid, permissions,
+                        low_integrity=low_integrity,
+                        inherit=inherit,
                     )
                 )
             completed = _windows_launch_appcontainer_process(
@@ -1077,23 +1112,29 @@ def _windows_launch_appcontainer_process(
                 )
 
             capability_length = wintypes.DWORD()
-            advapi32.GetTokenInformation(
+            capability_query_ok = advapi32.GetTokenInformation(
                 token_handle, 30, None, 0, ctypes.byref(capability_length)
             )
-            if capability_length.value:
-                capability_buffer = ctypes.create_string_buffer(capability_length.value)
-                if not advapi32.GetTokenInformation(
-                    token_handle, 30, capability_buffer, capability_length.value,
-                    ctypes.byref(capability_length),
-                ):
-                    raise _windows_appcontainer_error(ctypes, "Read AppContainer capabilities")
-                capability_count = ctypes.cast(
-                    capability_buffer, ctypes.POINTER(wintypes.DWORD)
-                ).contents.value
-                if capability_count != 0:
-                    raise ProcessSandboxError(
-                        f"Expected zero AppContainer capabilities; found {capability_count}."
-                    )
+            query_error = ctypes.get_last_error()
+            if not capability_query_ok and query_error != 122:  # ERROR_INSUFFICIENT_BUFFER
+                raise _windows_appcontainer_error(
+                    ctypes, "Query AppContainer capability count", query_error
+                )
+            if capability_length.value < ctypes.sizeof(wintypes.DWORD):
+                raise ProcessSandboxError("Windows returned an invalid AppContainer capabilities buffer.")
+            capability_buffer = ctypes.create_string_buffer(capability_length.value)
+            if not advapi32.GetTokenInformation(
+                token_handle, 30, capability_buffer, capability_length.value,
+                ctypes.byref(capability_length),
+            ):
+                raise _windows_appcontainer_error(ctypes, "Read AppContainer capabilities")
+            capability_count = ctypes.cast(
+                capability_buffer, ctypes.POINTER(wintypes.DWORD)
+            ).contents.value
+            if capability_count != 0:
+                raise ProcessSandboxError(
+                    f"Expected zero AppContainer capabilities; found {capability_count}."
+                )
         finally:
             kernel32.CloseHandle(token_handle)
 
