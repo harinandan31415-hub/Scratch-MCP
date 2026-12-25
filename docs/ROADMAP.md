@@ -110,10 +110,10 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Audit path authorization across all tools and external-process directories.
-2. Replace the extension approval boolean with a real authorization design.
-3. Isolate runtime sessions and transaction ownership.
-4. Begin modular extraction of the project store and editing service.
-5. Build the capability inventory and conformance evidence for complete editor parity.
+1. Implement native Windows handle-relative/no-follow filesystem operations and reparse-point protections, with Windows-specific tests and CI.
+2. Continue auditing non-export direct writes and runtime-managed paths; the identified user-facing project, sprite, asset, report, SVG, and WAV exports now use atomic output, and the audited imports use authorized handles.
+3. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary; exact starting-URL trust alone is insufficient.
+4. Isolate runtime sessions and transaction ownership by client and project.
+5. Continue modular persistence/editing extraction and build the versioned Scratch/TurboWarp/PenguinMod capability registry with real-runtime conformance evidence.
 
 Every task should be a small reviewed change with tests. Do not begin a broad rewrite or add low-value tools while these foundational guarantees are missing.
