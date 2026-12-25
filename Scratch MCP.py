@@ -3975,11 +3975,12 @@ function fetchPinnedExtensionResponse(parsed, pinnedAddress, requestHeaders = {}
 
 function installNetworkEgressGuards(scope, guardSource) {
   const blockedNetworkTransport = function () {
-    throw new DOMException(
+    throw new scope.DOMException(
       'This network transport is disabled in the screenshot sandbox.',
       'NotAllowedError'
     );
   };
+
   for (const name of [
     'RTCPeerConnection',
     'webkitRTCPeerConnection',
@@ -3988,16 +3989,33 @@ function installNetworkEgressGuards(scope, guardSource) {
     'WebSocket',
     'EventSource'
   ]) {
-    if (typeof scope[name] === 'function') {
+    const NativeConstructor = scope[name];
+    if (typeof NativeConstructor !== 'function') continue;
+
+    const prototype = NativeConstructor.prototype;
+    if (
+      prototype &&
+      Object.prototype.hasOwnProperty.call(prototype, 'constructor')
+    ) {
       try {
-        scope.Object.defineProperty(scope, name, {
+        scope.Object.defineProperty(prototype, 'constructor', {
           value: blockedNetworkTransport,
           configurable: false,
           writable: false
         });
       } catch (_) {
-        throw new Error('Could not disable browser network transport: ' + name);
+        throw new Error('Could not lock network constructor prototype: ' + name);
       }
+    }
+
+    try {
+      scope.Object.defineProperty(scope, name, {
+        value: blockedNetworkTransport,
+        configurable: false,
+        writable: false
+      });
+    } catch (_) {
+      throw new Error('Could not disable browser network transport: ' + name);
     }
   }
 
@@ -4055,11 +4073,32 @@ function installNetworkEgressGuards(scope, guardSource) {
       configurable: false,
       writable: false
     });
-    scope[constructorName] = GuardedWorker;
+    scope.Object.defineProperty(scope, 'Worker', {
+      value: GuardedWorker,
+      configurable: false,
+      writable: false
+    });
+    scope.Object.defineProperty(scope.Worker.prototype, 'constructor', {
+      value: GuardedWorker,
+      configurable: false,
+      writable: false
+    });
   };
 
   installWorkerGuard('Worker');
+
   if (typeof scope.SharedWorker === 'function') {
+    const sharedWorkerPrototype = scope.SharedWorker.prototype;
+    if (
+      sharedWorkerPrototype &&
+      Object.prototype.hasOwnProperty.call(sharedWorkerPrototype, 'constructor')
+    ) {
+      scope.Object.defineProperty(sharedWorkerPrototype, 'constructor', {
+        value: blockedNetworkTransport,
+        configurable: false,
+        writable: false
+      });
+    }
     scope.Object.defineProperty(scope, 'SharedWorker', {
       value: blockedNetworkTransport,
       configurable: false,

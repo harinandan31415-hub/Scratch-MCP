@@ -88,6 +88,12 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("scope.Object.defineProperty(scope.SharedWorker.prototype, 'constructor'", source)
         self.assertIn("scope.Object.defineProperty(scope, 'SharedWorker'", source)
 
+    def test_global_worker_constructor_cannot_be_reassigned_after_guard_install(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertIn("scope.Object.defineProperty(scope, 'Worker'", source)
+        self.assertIn("configurable: false", source)
+        self.assertIn("writable: false", source)
+
 
 if __name__ == "__main__":
     unittest.main()
