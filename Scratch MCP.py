@@ -4826,6 +4826,16 @@ _DEFAULT_NODE_SIDECAR = NodeSidecarClient()
 _DEFAULT_ACTIVE_VM_ENGINE = "builtin"
 
 
+def _normalize_transaction_owner_scope(owner_scope: str) -> str:
+    """Validate and normalize an opaque, already-authenticated owner identifier."""
+    if not isinstance(owner_scope, str) or not owner_scope.strip():
+        raise ValueError("A non-empty authenticated owner scope is required.")
+    normalized = owner_scope.strip()
+    if len(normalized) > 512:
+        raise ValueError("Owner scope exceeds the supported length.")
+    return normalized
+
+
 def _canonical_runtime_project_path(project_path: Optional[str]) -> Optional[str]:
     if project_path is None:
         return None
@@ -4848,32 +4858,50 @@ def _close_runtime_sessions(sessions: list[RuntimeSession]) -> None:
             )
 
 
-def _prune_runtime_sessions() -> None:
+def _prune_runtime_sessions(*, reserve_slot: bool = False) -> None:
+    """Retire expired/overflow sessions without closing one in active use."""
     now = time.monotonic()
     retired: list[RuntimeSession] = []
     with _RUNTIME_SESSIONS_LOCK:
-        expired = [
-            key for key, session in _RUNTIME_SESSIONS.items()
+        maximum = _RUNTIME_SESSION_MAXIMUM - (1 if reserve_slot else 0)
+        ranked = sorted(_RUNTIME_SESSIONS.items(), key=lambda item: item[1].last_used)
+        expired_keys = [
+            key for key, session in ranked
             if now - session.last_used > _RUNTIME_SESSION_TTL_SECONDS
         ]
-        for key in expired:
-            session = _RUNTIME_SESSIONS.pop(key, None)
-            if session is not None:
+        candidate_keys = list(expired_keys)
+        remaining_count = len(ranked) - len(expired_keys)
+        overflow = max(0, remaining_count - maximum)
+        candidate_keys.extend(
+            key for key, _session in ranked
+            if key not in expired_keys
+        )
+        retired_keys: set[tuple[str, Optional[str]]] = set()
+        for key in candidate_keys:
+            session = _RUNTIME_SESSIONS.get(key)
+            if session is None:
+                continue
+            should_retire = key in expired_keys or overflow > 0
+            if not should_retire or not session.lock.acquire(blocking=False):
+                continue
+            try:
+                if _RUNTIME_SESSIONS.get(key) is not session:
+                    continue
+                _RUNTIME_SESSIONS.pop(key, None)
+                owner, project = key
+                if _ACTIVE_RUNTIME_PROJECTS.get(owner) == project:
+                    _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
                 retired.append(session)
-            owner, project = key
-            if _ACTIVE_RUNTIME_PROJECTS.get(owner) == project:
-                _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
-
-        while len(_RUNTIME_SESSIONS) > _RUNTIME_SESSION_MAXIMUM:
-            key, session = min(
-                _RUNTIME_SESSIONS.items(),
-                key=lambda item: item[1].last_used,
-            )
-            _RUNTIME_SESSIONS.pop(key, None)
-            retired.append(session)
-            owner, project = key
-            if _ACTIVE_RUNTIME_PROJECTS.get(owner) == project:
-                _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+                retired_keys.add(key)
+                if key not in expired_keys:
+                    overflow -= 1
+            finally:
+                session.lock.release()
+            if overflow <= 0 and all(
+                candidate not in _RUNTIME_SESSIONS
+                for candidate in expired_keys
+            ):
+                break
     _close_runtime_sessions(retired)
 
 
@@ -4884,7 +4912,7 @@ def _get_runtime_session(
     owner = _normalize_runtime_owner_scope(owner_scope)
     canonical_path = _canonical_runtime_project_path(project_path)
     key = (owner, canonical_path)
-    _prune_runtime_sessions()
+    _prune_runtime_sessions(reserve_slot=True)
     with _RUNTIME_SESSIONS_LOCK:
         session = _RUNTIME_SESSIONS.get(key)
         if session is not None:
@@ -4937,29 +4965,44 @@ def _discard_runtime_session(
     owner_scope: str,
     project_path: Optional[str],
 ) -> None:
-    owner = _normalize_runtime_owner_scope(owner_scope)
+    """Close and remove one session; safe to call repeatedly."""
+    owner = _normalize_transaction_owner_scope(owner_scope)
     canonical_path = _canonical_runtime_project_path(project_path)
     key = (owner, canonical_path)
     with _RUNTIME_SESSIONS_LOCK:
-        session = _RUNTIME_SESSIONS.pop(key, None)
-        if _ACTIVE_RUNTIME_PROJECTS.get(owner) == canonical_path:
-            _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
-        if canonical_path is None and not any(
-            existing_owner == owner
-            for existing_owner, _ in _RUNTIME_SESSIONS
-        ):
-            _RUNTIME_DIRS_BY_OWNER.pop(owner, None)
-    if session is not None:
+        session = _RUNTIME_SESSIONS.get(key)
+        if session is None or not session.lock.acquire(blocking=False):
+            return
+        try:
+            if _RUNTIME_SESSIONS.get(key) is not session:
+                return
+            _RUNTIME_SESSIONS.pop(key, None)
+            if _ACTIVE_RUNTIME_PROJECTS.get(owner) == canonical_path:
+                _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+            if canonical_path is None and not any(
+                existing_owner == owner
+                for existing_owner, _ in _RUNTIME_SESSIONS
+            ):
+                _RUNTIME_DIRS_BY_OWNER.pop(owner, None)
+        finally:
+            # Keep the lock through close so no request can use a half-closed sidecar.
+            pass
+    try:
         _close_runtime_sessions([session])
+    finally:
+        session.lock.release()
 
 
 def _close_all_runtime_sessions() -> None:
+    """Close every owner/project sidecar during server shutdown."""
     with _RUNTIME_SESSIONS_LOCK:
         sessions = list(_RUNTIME_SESSIONS.values())
         _RUNTIME_SESSIONS.clear()
         _ACTIVE_RUNTIME_PROJECTS.clear()
         _RUNTIME_DIRS_BY_OWNER.clear()
-    _close_runtime_sessions(sessions)
+    for session in sessions:
+        with session.lock:
+            _close_runtime_sessions([session])
 
 
 @contextlib.contextmanager
@@ -4979,10 +5022,19 @@ def _runtime_session_context(
     *,
     project_path: Optional[str] = None,
     activate: bool = False,
+    setup_session: bool = False,
     transport: Optional[str] = None,
 ):
+    """Bind a request to its active project, a named project, or setup session."""
     owner = _request_owner_scope(context, transport=transport)
-    session = _get_runtime_session(owner, project_path)
+    if setup_session:
+        if project_path is not None:
+            raise ValueError("A setup runtime session cannot be bound to a project path.")
+        session = _get_runtime_session(owner, None)
+    elif project_path is None:
+        session = _get_active_runtime_session(owner)
+    else:
+        session = _get_runtime_session(owner, project_path)
     if activate:
         _activate_runtime_session(session)
     with _bind_runtime_session(session):
@@ -10268,9 +10320,14 @@ def build_server(transport: str = "stdio") -> Any:
         path: Optional[str] = None,
         use_live_vm: bool = False,
         output_svg: Optional[str] = None,
+        *,
+        ctx: MCPContext,
     ) -> dict[str, Any]:
         """Pure-Python 480x360 Stage snapshot renderer (no Node/Playwright required). Renders backdrop, pen strokes, sprites, ghost opacity, speech bubbles, and monitors as SVG."""
-        return _impl_stage_render_svg(path, use_live_vm, output_svg)
+        if not use_live_vm:
+            return _impl_stage_render_svg(path, False, output_svg)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            return _impl_stage_render_svg(path, True, output_svg)
 
     @mcp.tool()
     def asset_extract(
@@ -10518,7 +10575,7 @@ def build_server(transport: str = "stdio") -> Any:
         *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Generate the Node.js TurboWarp/PenguinMod VM sidecar & package.json, and optionally run `npm install`."""
-        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+        with _runtime_session_context(ctx, transport=transport, setup_session=True) as _runtime_session:
             if runtime_dir:
                 configured_runtime = ensure_file_path(runtime_dir)
                 with _RUNTIME_SESSIONS_LOCK:
@@ -10550,7 +10607,6 @@ def build_server(transport: str = "stdio") -> Any:
     ) -> dict[str, Any]:
         """Load an .sb3/.pmp into the VM. engine: 'auto' (Node if ready, else built-in), 'builtin', 'turbowarp', or 'penguinmod'."""
         with _runtime_session_context(ctx, transport=transport, project_path=path, activate=True) as _runtime_session:
-            global ACTIVE_VM_ENGINE
             use_engine = engine
             if engine == "auto":
                 use_engine = "turbowarp" if NODE_SIDECAR.is_ready() else "builtin"
@@ -10756,7 +10812,7 @@ def build_server(transport: str = "stdio") -> Any:
     @mcp.tool()
     def vm_run_test(path: str, steps: list[dict[str, Any]], engine: str = "builtin", *, ctx: MCPContext) -> dict[str, Any]:
         """Run a declarative sequence of actions & assertions in one call (var, list_length, list_contains, prop, clone_count, threads_idle, broadcast_seen, log_contains)."""
-        with _runtime_session_context(ctx, transport=transport, project_path=path) as _runtime_session:
+        with _runtime_session_context(ctx, transport=transport, project_path=path, activate=True) as _runtime_session:
             return _impl_vm_run_test(path, steps, engine=engine)
 
     @mcp.tool()
