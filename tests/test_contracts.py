@@ -73,6 +73,19 @@ def build_server():
         }.issubset(set(manifest["tool_names"])))
 
 
+    def test_injected_mcp_context_is_not_exposed_in_tool_schema(self) -> None:
+        source = '''
+def build_server():
+    @mcp.tool()
+    def transaction(action: str, *, ctx: MCPContext) -> dict[str, Any]:
+        """Edit a transaction."""
+        pass
+'''
+        manifest = extract_contracts(source, "context_example.py")
+        self.assertEqual(manifest["tool_count"], 1)
+        self.assertEqual([p["name"] for p in manifest["tools"][0]["parameters"]], ["action"])
+        self.assertEqual(manifest["tools"][0]["input_schema"]["required"], ["action"])
+
     def test_v4_source_contracts_match_frozen_baseline(self) -> None:
         self.assertTrue(FROZEN_BASELINE.is_file(), "Frozen v4 contract baseline is required.")
         current = extract_contracts(LEGACY_SOURCE.read_text(encoding="utf-8"), LEGACY_SOURCE.name)
