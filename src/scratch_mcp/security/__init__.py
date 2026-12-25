@@ -1,11 +1,11 @@
 """Centralized security primitives for Scratch MCP v5."""
 from .archives import ArchiveSecurityError, require_unique_member, validate_member_name, validate_output_member_names, validate_zip_infos
-from .paths import (PathPolicy, PathPolicyError, atomic_output_file, descriptor_relative_io_available, open_authorized_file, path_policy_status, resolve_configured_path)
+from .paths import (PathPolicy, PathPolicyError, atomic_output_file, descriptor_relative_io_available, exclusive_output_file, open_authorized_file, path_policy_status, resolve_configured_path)
 from .urls import ExtensionTrustError, ExtensionURLError, configured_trusted_extension_urls, require_trusted_extension_url, validate_extension_url
 
 __all__ = [
     "ArchiveSecurityError", "ExtensionTrustError", "ExtensionURLError", "PathPolicy", "PathPolicyError", "path_policy_status",
     "configured_trusted_extension_urls", "require_trusted_extension_url", "require_unique_member", "resolve_configured_path", "validate_member_name",
     "validate_output_member_names", "validate_zip_infos", "atomic_output_file",
-    "descriptor_relative_io_available", "open_authorized_file",
+    "descriptor_relative_io_available", "exclusive_output_file", "open_authorized_file",
 ]
