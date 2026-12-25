@@ -155,7 +155,13 @@ class SidecarSetupTests(unittest.TestCase):
                         encoding="utf-8",
                     )
                 elif command[0] == "/usr/bin/bwrap":
-                    self.assertIn("--unshare-all", command)
+                    for namespace_flag in (
+                        "--unshare-user", "--unshare-ipc", "--unshare-pid",
+                        "--unshare-net", "--unshare-uts", "--unshare-cgroup-try",
+                        "--disable-userns",
+                    ):
+                        self.assertIn(namespace_flag, command)
+                    self.assertNotIn("--unshare-all", command)
                     self.assertIn("--clearenv", command)
                     self.assertIn("--offline", command)
                     self.assertEqual(
