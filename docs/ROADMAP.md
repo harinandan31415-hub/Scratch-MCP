@@ -36,7 +36,8 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Make recursive transaction cleanup parent-anchor-relative: POSIX uses shutil.rmtree(..., dir_fd=...) only with CPython's symlink-attack-resistant fd implementation; Windows enumerates and deletes children by retained native handles and never traverses reparse points. Cleanup errors remain observable and retryable where a session exists.
 - [x] Create and authorize the host-managed runtime root using descriptor-relative POSIX or native Windows directory-handle traversal; publish sidecar.js/package.json through the same retained root anchor.
 - [x] Anchor npm lockfile generation, npm ci, and Node sidecar startup to the retained runtime directory: POSIX passes `/proc/self/fd/<fd>` through exec; Windows retains the full ancestor handle chain until process creation returns. Strict mode fails closed without a safe cwd mechanism; non-strict modes preserve the pathname fallback.
-- [ ] Finish the remaining direct-write/path-reopen audit. Project notes, project archives, transaction staging/snapshots/cleanup, sidecar/package publication, runtime-root creation, and npm/Node cwd selection now use shared security primitives. npm still manages package-lock.json and node_modules child entries by pathname, leaving a narrower same-user race after preflight.
+- [x] Generate a missing package-lock.json in a random private staging directory created relative to the retained runtime-root anchor; open the generated lockfile without following links and atomically publish it into the live runtime root. Add a regression for a post-preflight symlink swap.
+- [ ] Finish the remaining direct-write/path-reopen audit. Project notes, project archives, transaction staging/snapshots/cleanup, sidecar/package publication, runtime-root creation, and npm/Node cwd selection use shared security primitives. npm ci still reads the published lockfile by pathname and mutates node_modules child entries by pathname; isolate and safely publish the completed dependency tree.
 - [x] Implement native Windows handle-relative/reparse-point protection for the shared path helpers. Strict Windows workspace mode fails closed if this backend is unavailable; platforms without either native backend retain a best-effort fallback.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [x] Enforce screenshot extension HTTP(S) policy at the connection boundary: resolve and validate the complete DNS answer set, dial a pinned public IP, preserve the original TLS identity, allow exact trusted GET URLs only, and reject redirects.
@@ -116,7 +117,7 @@ The modular Python package is the source of truth. A single-file build is option
 ## Immediate task order
 
 1. Scope runtime sessions and transaction ownership by authenticated client and project.
-2. Revisit npm-managed package-lock.json/node_modules child-entry write races; cwd anchoring does not eliminate same-user entry swaps.
+2. Harden npm ci: it still reopens the published package-lock.json by pathname and creates/changes node_modules child entries by pathname. Investigate install-in-private-staging and atomic dependency-tree publication.
 3. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
 4. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
 5. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
