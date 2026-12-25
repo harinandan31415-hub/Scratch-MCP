@@ -22,6 +22,9 @@ Scratch MCP processes untrusted project files and may invoke third-party runtime
 - Use atomic temporary files in the destination directory; validate destination policy before creating directories.
 - Avoid accidental overwrite; require a deliberate overwrite policy.
 - Protect runtime/package directories from project-controlled writes. Resolve and contain-check sidecar.js, package.json, package-lock.json, and node_modules beneath the configured runtime root before setup or process launch; reject child symlink escapes.
+- For archive reads and writes, do not resolve a path and later reopen/replace it by name. On supported POSIX systems, use `open_authorized_file()` to walk directories with `dir_fd` and `O_NOFOLLOW`; parse ZIPs from the returned open handle. Use `atomic_output_file()` to create a temporary file under the opened destination directory, verify it, then publish with a directory-relative rename. Use `exclusive_output_file()` for unique backups and never fall back to path-based cleanup after a descriptor-relative creation.
+- Project backups must copy from the authorized source handle and compare SHA-256 hashes of the source before/after copying and the actual backup handle.
+- The current non-POSIX fallback reauthorizes and compares open-file identity, but it does not fully eliminate races involving swapped ancestor directories or Windows reparse points. Do not advertise complete TOCTOU protection on Windows until a native handle-relative/no-follow implementation is available.
 - Re-check authorization immediately before commit.
 
 ## Archive and parser limits
@@ -83,8 +86,7 @@ ensure_file_path helper remains unchanged for compatibility. Before wiring the
 policy into every tool, v5 must define workspace configuration, relative path
 semantics, read/write/output permissions, and a migration/compatibility
 profile. Enforcement must then occur at the application boundary and be
-rechecked immediately before persistence. The resolve/check sequence alone
-does not eliminate filesystem time-of-check/time-of-use races. In particular, path-based open/replace operations can still race with changes to ancestor directory entries after authorization. A descriptor-relative, no-follow design is still required before claiming complete TOCTOU protection.
+rechecked immediately before persistence. The resolve/check sequence alone does not eliminate filesystem time-of-check/time-of-use races. ProjectStore archive reads and writes now use descriptor-relative, no-follow operations on supported POSIX systems, with path-swap regression tests. The non-POSIX fallback is best-effort: it reauthorizes and compares opened-file identity, but does not fully close parent-directory or Windows reparse-point races. A native Windows handle-relative implementation is still required before claiming cross-platform TOCTOU protection.
 
 
 ## Workspace path policy configuration
