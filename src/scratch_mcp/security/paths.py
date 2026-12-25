@@ -391,6 +391,7 @@ def _windows_open_relative_component(
     create: bool = False,
     writable: bool = False,
     allow_reparse: bool = False,
+    deletable: bool = False,
 ):
     """Open or exclusively create one child relative to a retained directory handle."""
     _windows_validate_component(name)
@@ -424,9 +425,10 @@ def _windows_open_relative_component(
         desired_access |= 0x00000020  # FILE_TRAVERSE
     if writable:
         desired_access |= 0x00000002  # FILE_WRITE_DATA / FILE_ADD_FILE
-        desired_access |= 0x00010000  # DELETE: required for handle-based removal
         if directory:
             desired_access |= 0x00000004  # FILE_ADD_SUBDIRECTORY
+    if deletable:
+        desired_access |= 0x00010000  # DELETE: only deletion targets need this access
     create_options = 0x00200000 | 0x00000020  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
     file_attributes = 0x00000010 if directory else 0x00000080
     disposition = 0x00000001  # FILE_OPEN
@@ -702,6 +704,7 @@ def _windows_remove_tree_contents(directory_handle) -> None:
             directory=is_directory,
             writable=True,
             allow_reparse=True,
+            deletable=True,
         )
         try:
             attributes = _windows_file_attributes(child_handle, name)
@@ -983,6 +986,7 @@ def unlink_file_in_directory(
                     directory=False,
                     writable=True,
                     allow_reparse=True,
+                    deletable=True,
                 )
                 _windows_mark_handle_for_delete(child_handle)
                 return True
@@ -1143,6 +1147,7 @@ def remove_tree_in_directory(
                     directory=True,
                     writable=True,
                     allow_reparse=False,
+                    deletable=True,
                 )
             except FileNotFoundError:
                 if not missing_ok:

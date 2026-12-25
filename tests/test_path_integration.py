@@ -357,7 +357,10 @@ class LegacyPathIntegrationTests(unittest.TestCase):
 
             with self.assertRaises((PermissionError, OSError)):
                 PATHS.remove_tree_in_directory(parent, "tx-two")
-            self.assertEqual(original_sentinel.read_text(encoding="utf-8"), "original")
+            self.assertEqual(
+                (moved_parent / "tx-two" / original_sentinel.name).read_text(encoding="utf-8"),
+                "original",
+            )
             self.assertEqual(external_sentinel.read_text(encoding="utf-8"), "external")
 
 
