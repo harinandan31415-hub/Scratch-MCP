@@ -141,6 +141,7 @@ Do not create redundant tools merely to increase the tool count. A small number 
 - One project repository/store owns serialization, locking, atomic persistence, backups, and cache invalidation.
 - No direct project write may bypass central authorization and persistence policy.
 - All path-bearing operations, including sidecars, backups, notes, temporary files, imports, exports, and checkpoints, use the same policy.
+- Directory enumerators constrain glob patterns to one filename component, do not follow symlinked directories or junctions, and authorize each matched regular file beneath the selected root.
 - The same validation and authorization rules apply to direct tools and transactional tools.
 - Runtime sessions and transactions are scoped to an authenticated client and project; no shared implicit global VM state.
 - User authorization is an actual host/user decision, never a model-supplied boolean.
