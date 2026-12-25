@@ -154,10 +154,12 @@ class DirectoryAnchor:
         *,
         descriptor: int | None = None,
         handle=None,
+        guard_handles: list[object] | None = None,
     ) -> None:
         self.path = path
         self.descriptor = descriptor
         self.handle = handle
+        self.guard_handles = list(guard_handles or ())
         self.closed = False
 
     def close(self) -> None:
@@ -169,6 +171,8 @@ class DirectoryAnchor:
         if self.handle is not None:
             _windows_close_handle(self.handle)
             self.handle = None
+        while self.guard_handles:
+            _windows_close_handle(self.guard_handles.pop())
         self.closed = True
 
 
@@ -501,6 +505,7 @@ def _windows_open_directory_handle(
     *,
     create: bool = False,
     writable: bool = False,
+    retain_ancestors: bool = False,
 ):
     """Walk a Windows absolute path one component at a time from retained handles.
 
@@ -554,12 +559,22 @@ def _windows_open_directory_handle(
                 )
             else:
                 result = _windows_open_root_directory(path.anchor, writable=True)
+            if retain_ancestors:
+                guards = handles[:-1]
+                if handles:
+                    _windows_close_handle(handles[-1])
+                handles.clear()
+                return result, guards
             for handle in handles:
                 _windows_close_handle(handle)
             handles.clear()
             return result
 
         result = handles[-1]
+        if retain_ancestors:
+            guards = handles[:-1]
+            handles.clear()
+            return result, guards
         for handle in handles[:-1]:
             _windows_close_handle(handle)
         handles.clear()
@@ -1080,14 +1095,51 @@ def open_directory_anchor(
             descriptor=_open_directory_fd(root, create=create, create_mode=create_mode),
         )
     if os.name == "nt" and native_windows_handle_io_available():
-        return DirectoryAnchor(
-            root,
-            handle=_windows_open_directory_handle(root, create=create, writable=writable),
+        handle, guards = _windows_open_directory_handle(
+            root, create=create, writable=writable, retain_ancestors=True
         )
+        return DirectoryAnchor(root, handle=handle, guard_handles=guards)
     raise PathPolicyError(
         "Safe directory anchoring requires POSIX descriptor-relative or native Windows handle-relative I/O."
     )
 
+
+
+def directory_anchor_subprocess_cwd(
+    anchor: DirectoryAnchor,
+) -> tuple[str, tuple[int, ...]]:
+    """Return a subprocess cwd tied to a retained directory anchor.
+
+    Linux uses /proc/self/fd and passes the descriptor through exec so the child
+    chdirs into the directory object rather than resolving its original path.
+    Windows uses the absolute path while the anchor retains handles for the
+    entire ancestor chain; those handles deny delete-sharing until process
+    creation completes. Other platforms fail closed because they lack a safe
+    handle-backed cwd mechanism in this implementation.
+    """
+    if not isinstance(anchor, DirectoryAnchor) or anchor.closed:
+        raise PathPolicyError("A live runtime directory anchor is required for subprocess cwd.")
+    if descriptor_relative_io_available():
+        if anchor.descriptor is None:
+            raise PathPolicyError("The runtime directory anchor has no POSIX descriptor.")
+        proc_fd_root = pathlib.Path("/proc/self/fd")
+        try:
+            proc_fd_is_available = proc_fd_root.is_dir()
+            metadata = os.fstat(anchor.descriptor)
+        except OSError as exc:
+            raise PathPolicyError(f"Cannot inspect the retained runtime directory descriptor: {exc}") from exc
+        if not proc_fd_is_available or not stat.S_ISDIR(metadata.st_mode):
+            raise PathPolicyError(
+                "A retained POSIX subprocess cwd requires a usable /proc/self/fd interface."
+            )
+        return f"/proc/self/fd/{anchor.descriptor}", (anchor.descriptor,)
+    if os.name == "nt" and native_windows_handle_io_available():
+        if anchor.handle is None:
+            raise PathPolicyError("The runtime directory anchor has no native Windows handle.")
+        return str(anchor.path), ()
+    raise PathPolicyError(
+        "Safe subprocess working directories require POSIX /proc/self/fd or native Windows directory handles."
+    )
 
 def create_temporary_directory_in_directory(
     directory: str | os.PathLike[str],

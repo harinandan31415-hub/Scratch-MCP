@@ -467,6 +467,7 @@ try:
         open_directory_anchor as _open_directory_anchor,
         descriptor_relative_io_available as _descriptor_relative_io_available,
         native_windows_handle_io_available as _native_windows_handle_io_available,
+        directory_anchor_subprocess_cwd as _directory_anchor_subprocess_cwd,
         path_policy_status as _path_policy_status,
         resolve_configured_path as _resolve_configured_path,
     )
@@ -496,6 +497,7 @@ except ImportError as _security_exc:
     _open_directory_anchor = None
     _descriptor_relative_io_available = None
     _native_windows_handle_io_available = None
+    _directory_anchor_subprocess_cwd = None
     _path_policy_status = None
     _resolve_configured_path = None
     _validate_extension_url = None
@@ -842,6 +844,25 @@ def _authorized_input_stream(path: str | os.PathLike[str]):
         return
     with pathlib.Path(path).open("rb") as stream:
         yield stream
+
+
+def _runtime_subprocess_cwd_kwargs(
+    directory: str | os.PathLike[str],
+    anchor: Any,
+) -> dict[str, Any]:
+    """Build process cwd arguments from the retained runtime root where possible."""
+    if anchor is not None and _directory_anchor_subprocess_cwd is not None:
+        cwd, pass_fds = _directory_anchor_subprocess_cwd(anchor)
+        options: dict[str, Any] = {"cwd": cwd}
+        if pass_fds:
+            options["pass_fds"] = pass_fds
+        return options
+    mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
+    if mode == "strict":
+        raise RuntimeError(
+            "Strict workspace mode requires a handle-backed runtime subprocess working directory."
+        )
+    return {"cwd": str(directory)}
 
 
 class ProjectStore:
@@ -4128,20 +4149,21 @@ class NodeSidecarClient:
             "npm_installed": False,
         }
         if install:
+            cwd_kwargs = _runtime_subprocess_cwd_kwargs(self.runtime_dir, anchor)
             npm = shutil.which("npm")
             if not npm:
                 raise RuntimeError("npm not found on PATH. Install Node.js 20+ first.")
             if not lock_path.is_file():
                 lock_cmd = [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]
                 lock_result = subprocess.run(
-                    lock_cmd, cwd=str(self.runtime_dir), capture_output=True, text=True,
+                    lock_cmd, **cwd_kwargs, capture_output=True, text=True,
                     timeout=300, close_fds=True, shell=False,
                 )
                 if lock_result.returncode != 0:
                     raise RuntimeError(f"npm lockfile generation failed:\\n{lock_result.stderr[-1500:]}")
             proc = subprocess.run(
                 [npm, "ci", "--no-audit", "--no-fund"],
-                cwd=str(self.runtime_dir), capture_output=True, text=True,
+                **cwd_kwargs, capture_output=True, text=True,
                 timeout=900, close_fds=True, shell=False,
             )
             if proc.returncode != 0:
@@ -4205,23 +4227,36 @@ class NodeSidecarClient:
         node = shutil.which("node")
         if not node:
             raise RuntimeError("Node.js not found on PATH. Use engine='builtin' or install Node.js 20+.")
-        sidecar = self._runtime_child_path("sidecar.js")
-        node_modules_path = self._runtime_child_path("node_modules")
-        if not sidecar.is_file() or not node_modules_path.is_dir():
-            raise RuntimeError(f"Sidecar dependencies are not installed at {self.runtime_dir}. Call vm_setup_sidecar(install=True) first.")
-        self._stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
-        self._stdout_lines = queue.Queue()
-        self._proc = subprocess.Popen(
-            [node, str(sidecar)],
-            cwd=str(self.runtime_dir),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self._stderr_file,
-            text=True,
-            bufsize=1,
-            close_fds=True,
-            shell=False,
-        )
+
+        anchor = None
+        if _open_directory_anchor is not None:
+            anchor = _open_directory_anchor(self.runtime_dir, writable=False)
+        try:
+            sidecar = self._runtime_child_path("sidecar.js")
+            node_modules_path = self._runtime_child_path("node_modules")
+            if not sidecar.is_file() or not node_modules_path.is_dir():
+                raise RuntimeError(f"Sidecar dependencies are not installed at {self.runtime_dir}. Call vm_setup_sidecar(install=True) first.")
+            self._stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
+            self._stdout_lines = queue.Queue()
+            cwd_kwargs = (
+                _runtime_subprocess_cwd_kwargs(self.runtime_dir, anchor)
+                if anchor is not None
+                else {"cwd": str(self.runtime_dir)}
+            )
+            self._proc = subprocess.Popen(
+                [node, "sidecar.js"] if anchor is not None else [node, str(sidecar)],
+                **cwd_kwargs,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr_file,
+                text=True,
+                bufsize=1,
+                close_fds=True,
+                shell=False,
+            )
+        finally:
+            if anchor is not None:
+                anchor.close()
         threading.Thread(
             target=self._read_stdout, args=(self._proc, self._stdout_lines),
             name="scratch-mcp-sidecar-reader", daemon=True,
