@@ -86,6 +86,80 @@ class LinuxProcessSandboxCommandTests(unittest.TestCase):
             finally:
                 os.close(descriptor)
 
+    def test_real_npm_rebuild_runs_local_install_hook_offline_in_sandbox(self) -> None:
+        import json
+        import subprocess
+        import shutil
+
+        if sys.platform != "linux":
+            self.skipTest("bubblewrap npm integration is Linux-only")
+        bwrap = shutil.which("bwrap")
+        npm = Path("/usr/bin/npm")
+        node = Path("/usr/bin/node")
+        if not bwrap or not npm.is_file() or not node.is_file():
+            if os.environ.get("SCRATCH_MCP_REQUIRE_LIVE_BWRAP") == "1":
+                self.fail("CI requires bubblewrap plus system-installed /usr/bin/npm and /usr/bin/node")
+            self.skipTest("bubblewrap or system Node.js/npm is unavailable")
+
+        with tempfile.TemporaryDirectory(prefix="scratch-mcp-npm-rebuild-") as temporary:
+            staging = Path(temporary)
+            package = staging / "node_modules" / "scratch-mcp-local-hook"
+            package.mkdir(parents=True)
+            (staging / "package.json").write_text(
+                json.dumps({
+                    "name": "scratch-mcp-rebuild-fixture",
+                    "version": "1.0.0",
+                    "private": True,
+                    "dependencies": {"scratch-mcp-local-hook": "1.0.0"},
+                }),
+                encoding="utf-8",
+            )
+            (package / "package.json").write_text(
+                json.dumps({
+                    "name": "scratch-mcp-local-hook",
+                    "version": "1.0.0",
+                    "scripts": {"install": "node install.js"},
+                }),
+                encoding="utf-8",
+            )
+            (package / "install.js").write_text(
+                "require('fs').writeFileSync('sandbox-hook-ran.txt', 'ran');\n",
+                encoding="utf-8",
+            )
+
+            descriptor = os.open(
+                staging, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            )
+            try:
+                command, pass_fds = build_linux_bubblewrap_command(
+                    bubblewrap_executable=bwrap,
+                    npm_executable=str(npm),
+                    node_executable=str(node),
+                    staging_descriptor=descriptor,
+                )
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    close_fds=True,
+                    shell=False,
+                    pass_fds=pass_fds,
+                    env=os.environ.copy(),
+                )
+            finally:
+                os.close(descriptor)
+
+            self.assertEqual(
+                result.returncode,
+                0,
+                msg=f"sandboxed npm rebuild failed: stdout={result.stdout!r} stderr={result.stderr!r}",
+            )
+            self.assertEqual(
+                (package / "sandbox-hook-ran.txt").read_text(encoding="utf-8"),
+                "ran",
+            )
+
     def test_rejects_a_file_descriptor_instead_of_a_directory(self) -> None:
         with tempfile.NamedTemporaryFile() as temporary:
             descriptor = os.open(temporary.name, os.O_RDONLY)

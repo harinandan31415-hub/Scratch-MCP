@@ -139,11 +139,13 @@ jobs:
           cp /tmp/v4-tool-names.txt artifacts/v4-baseline/tool-names.txt
           cp /tmp/v4-resource-uris.txt artifacts/v4-baseline/resource-uris.txt
 
-      - name: Install bubblewrap for live sandbox regression
+      - name: Install bubblewrap and system Node.js/npm for live sandbox regression
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes bubblewrap
+          sudo apt-get install --no-install-recommends --yes bubblewrap nodejs npm
           bwrap --version
+          /usr/bin/node --version
+          /usr/bin/npm --version
 
       - name: Test contract extraction and CLI stability
         env:
