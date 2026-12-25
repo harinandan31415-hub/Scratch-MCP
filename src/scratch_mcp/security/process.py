@@ -878,6 +878,8 @@ def _windows_launch_appcontainer_process(
     kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
     kernel32.ReadFile.argtypes = [
         wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
         ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
@@ -892,6 +894,7 @@ def _windows_launch_appcontainer_process(
     attribute_buffer = None
     attributes_initialized = False
     process_created = False
+    process_assigned = False
     stdout_data = bytearray()
     stderr_data = bytearray()
     read_errors: list[int] = []
@@ -1021,6 +1024,76 @@ def _windows_launch_appcontainer_process(
         process_handle = process_info.hProcess
         thread_handle = process_info.hThread
 
+        # Verify the suspended process token before it can execute. The process
+        # must be in this exact AppContainer and have no declared capabilities.
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        advapi32.EqualSid.restype = wintypes.BOOL
+        token_handle = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(process_handle, 0x0008, ctypes.byref(token_handle)):
+            raise _windows_appcontainer_error(ctypes, "Open AppContainer process token")
+        try:
+            returned = wintypes.DWORD()
+            is_appcontainer = wintypes.DWORD()
+            if not advapi32.GetTokenInformation(
+                token_handle, 29, ctypes.byref(is_appcontainer),
+                ctypes.sizeof(is_appcontainer), ctypes.byref(returned),
+            ):
+                raise _windows_appcontainer_error(ctypes, "Verify AppContainer token state")
+            if is_appcontainer.value != 1:
+                raise ProcessSandboxError("Windows did not create the requested AppContainer token.")
+
+            sid_length = wintypes.DWORD()
+            advapi32.GetTokenInformation(
+                token_handle, 31, None, 0, ctypes.byref(sid_length)
+            )
+            if sid_length.value < ctypes.sizeof(ctypes.c_void_p):
+                raise ProcessSandboxError("Windows returned an invalid AppContainer package SID.")
+            sid_buffer = ctypes.create_string_buffer(sid_length.value)
+            if not advapi32.GetTokenInformation(
+                token_handle, 31, sid_buffer, sid_length.value, ctypes.byref(sid_length)
+            ):
+                raise _windows_appcontainer_error(ctypes, "Read AppContainer package SID")
+            class TokenAppContainerInformation(ctypes.Structure):
+                _fields_ = [("TokenAppContainer", ctypes.c_void_p)]
+            token_sid = ctypes.cast(
+                sid_buffer, ctypes.POINTER(TokenAppContainerInformation)
+            ).contents.TokenAppContainer
+            if not token_sid or not advapi32.EqualSid(token_sid, appcontainer_sid):
+                raise ProcessSandboxError(
+                    "The process token does not contain the newly created AppContainer SID."
+                )
+
+            capability_length = wintypes.DWORD()
+            advapi32.GetTokenInformation(
+                token_handle, 30, None, 0, ctypes.byref(capability_length)
+            )
+            if capability_length.value:
+                capability_buffer = ctypes.create_string_buffer(capability_length.value)
+                if not advapi32.GetTokenInformation(
+                    token_handle, 30, capability_buffer, capability_length.value,
+                    ctypes.byref(capability_length),
+                ):
+                    raise _windows_appcontainer_error(ctypes, "Read AppContainer capabilities")
+                capability_count = ctypes.cast(
+                    capability_buffer, ctypes.POINTER(wintypes.DWORD)
+                ).contents.value
+                if capability_count != 0:
+                    raise ProcessSandboxError(
+                        f"Expected zero AppContainer capabilities; found {capability_count}."
+                    )
+        finally:
+            kernel32.CloseHandle(token_handle)
+
         # The explicit handle list limits the first process to NUL and the two
         # output pipes. The parent's copies are closed after CreateProcess.
         close_handle(stdin_handle)
@@ -1032,6 +1105,7 @@ def _windows_launch_appcontainer_process(
 
         if not kernel32.AssignProcessToJobObject(job_handle, process_handle):
             raise _windows_appcontainer_error(ctypes, "Assign AppContainer process to Job Object")
+        process_assigned = True
         resumed = kernel32.ResumeThread(thread_handle)
         if resumed == 0xFFFFFFFF:
             raise _windows_appcontainer_error(ctypes, "Resume AppContainer process")
@@ -1081,10 +1155,16 @@ def _windows_launch_appcontainer_process(
             raise subprocess.TimeoutExpired(command, timeout, output=stdout_text, stderr=stderr_text)
         return subprocess.CompletedProcess(command, int(exit_code.value), stdout_text, stderr_text)
     finally:
-        if process_created and job_handle:
-            # Closing a kill-on-close Job Object is the final cleanup boundary.
-            kernel32.TerminateJobObject(job_handle, 1)
-            kernel32.WaitForSingleObject(job_handle, 10000)
+        if process_created and process_handle:
+            if process_assigned and job_handle:
+                # Closing a kill-on-close Job Object is the final cleanup boundary.
+                kernel32.TerminateJobObject(job_handle, 1)
+                kernel32.WaitForSingleObject(job_handle, 10000)
+            else:
+                # If assignment failed, the suspended process is not a job
+                # member; terminate it directly before releasing its handles.
+                kernel32.TerminateProcess(process_handle, 1)
+                kernel32.WaitForSingleObject(process_handle, 10000)
         if attributes_initialized and attribute_buffer is not None:
             kernel32.DeleteProcThreadAttributeList(attribute_pointer)
         for handle in (

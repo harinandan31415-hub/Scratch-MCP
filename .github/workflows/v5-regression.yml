@@ -188,7 +188,7 @@ jobs:
   windows-path-security:
     name: Native Windows filesystem security (Python 3.11)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       PYTHONPATH: src
     steps:
@@ -206,6 +206,7 @@ jobs:
               "src/scratch_mcp/security/urls.py",
               "src/scratch_mcp/security/process.py",
               "tests/test_windows_path_security.py",
+              "tests/test_windows_appcontainer.py",
               "tests/test_path_policy.py"
             ];
             for (const file of files) {
@@ -230,11 +231,19 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Compile Windows path implementation and tests
-        run: python -m py_compile src/scratch_mcp/security/paths.py src/scratch_mcp/security/process.py tests/test_windows_path_security.py
+      - name: Set up Node.js for AppContainer lifecycle integration
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Compile Windows security implementation and tests
+        run: python -m py_compile src/scratch_mcp/security/paths.py src/scratch_mcp/security/process.py tests/test_windows_path_security.py tests/test_windows_appcontainer.py
 
       - name: Run native Windows filesystem tests
         run: python -m unittest discover -s tests -p "test_windows_path_security.py" -v
+
+      - name: Run Windows AppContainer lifecycle confinement test
+        run: python -m unittest discover -s tests -p "test_windows_appcontainer.py" -v
 
       - name: Run shared path-policy tests on Windows
         run: python -m unittest discover -s tests -p "test_path_policy.py" -v
