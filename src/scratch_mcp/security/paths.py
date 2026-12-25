@@ -1248,6 +1248,7 @@ def atomic_output_file_in_directory(
                     directory=False,
                     create=True,
                     writable=True,
+                    deletable=True,
                 )
                 stream = _windows_handle_to_stream(temporary_handle, "w+b")
                 temporary_handle = None
