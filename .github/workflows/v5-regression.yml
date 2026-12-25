@@ -65,7 +65,7 @@ jobs:
               "tests/test_extension_urls.py",
               "tests/test_extension_network_guard.py",
               "tests/test_sidecar_protocol.py",
-              "tests/test_transaction_ownership.py tests/test_mcp_runtime_integration.py",
+              "tests/test_transaction_ownership.py",
               "tests/test_mcp_runtime_integration.py"
             ];
             for (const file of files) {
@@ -114,7 +114,7 @@ jobs:
       - name: Compile legacy and modular Python sources
         run: |
           python -m py_compile "Scratch MCP.py"
-          PYTHONPATH=src python -m py_compile src/scratch_mcp/__init__.py src/scratch_mcp/contracts.py src/scratch_mcp/project_index.py src/scratch_mcp/pseudocode.py src/scratch_mcp/semantic_diff.py src/scratch_mcp/similarity.py src/scratch_mcp/security/__init__.py src/scratch_mcp/security/paths.py src/scratch_mcp/security/archives.py src/scratch_mcp/security/urls.py tools/capture_v4_contracts.py tools/build_single_file.py tests/test_single_file_bundle.py tests/test_project_index.py tests/test_pseudocode.py tests/test_semantic_diff.py tests/test_similarity.py tests/test_contracts.py tests/test_path_policy.py tests/test_archive_security.py tests/test_path_integration.py tests/test_sidecar_setup.py tests/test_extension_urls.py tests/test_extension_network_guard.py tests/test_sidecar_protocol.py tests/test_transaction_ownership.py
+          PYTHONPATH=src python -m py_compile src/scratch_mcp/__init__.py src/scratch_mcp/contracts.py src/scratch_mcp/project_index.py src/scratch_mcp/pseudocode.py src/scratch_mcp/semantic_diff.py src/scratch_mcp/similarity.py src/scratch_mcp/security/__init__.py src/scratch_mcp/security/paths.py src/scratch_mcp/security/archives.py src/scratch_mcp/security/urls.py tools/capture_v4_contracts.py tools/build_single_file.py tests/test_single_file_bundle.py tests/test_project_index.py tests/test_pseudocode.py tests/test_semantic_diff.py tests/test_similarity.py tests/test_contracts.py tests/test_path_policy.py tests/test_archive_security.py tests/test_path_integration.py tests/test_sidecar_setup.py tests/test_extension_urls.py tests/test_extension_network_guard.py tests/test_sidecar_protocol.py tests/test_transaction_ownership.py tests/test_mcp_runtime_integration.py
 
       - name: Build deterministic portable single-file distribution
         run: |
