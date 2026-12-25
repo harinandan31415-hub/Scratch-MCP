@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import copy
 import csv
 import datetime
@@ -719,44 +720,68 @@ def _create_project_backup(
 # ---------------------------------------------------------------------------
 # Atomic .sb3 / .pmp Archive Store
 # ---------------------------------------------------------------------------
+@contextlib.contextmanager
+def _legacy_atomic_output_file(path: pathlib.Path):
+    """Compatibility fallback when the v5 path-security package is unavailable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.stem}.", suffix=".tmp", dir=str(path.parent)
+    )
+    temporary_path = pathlib.Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w+b") as stream:
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
 class ProjectStore:
     """Thread-safe atomic reader/writer for Scratch 3 (.sb3) and PenguinMod (.pmp) ZIPs."""
 
     @staticmethod
     def load(path: str) -> tuple[dict[str, Any], dict[str, bytes]]:
         p = ensure_file_path(path)
-        if not p.is_file():
-            raise FileNotFoundError(f"Project file not found: {p}")
         assets: dict[str, bytes] = {}
         try:
-            with zipfile.ZipFile(p, "r") as zf:
-                infos = zf.infolist()
-                if _validate_archive_infos is not None:
-                    archive_stats = _validate_archive_infos(infos)
-                    total_uncompressed = archive_stats["uncompressed_bytes"]
-                else:
-                    total_uncompressed = sum(zi.file_size for zi in infos)
-                    if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+            if _open_authorized_file is not None:
+                archive_source = _open_authorized_file(p)
+            else:
+                if not p.is_file():
+                    raise FileNotFoundError(f"Project file not found: {p}")
+                archive_source = contextlib.closing(p.open("rb"))
+            with archive_source as source_stream:
+                with zipfile.ZipFile(source_stream, "r") as zf:
+                    infos = zf.infolist()
+                    if _validate_archive_infos is not None:
+                        archive_stats = _validate_archive_infos(infos)
+                        total_uncompressed = archive_stats["uncompressed_bytes"]
+                    else:
+                        total_uncompressed = sum(zi.file_size for zi in infos)
+                        if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                            raise ValueError(
+                                f"Archive '{p.name}' expands to {total_uncompressed:,} bytes "
+                                f"(exceeds safety limit of {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,} bytes)."
+                            )
+                    if _require_unique_archive_member is not None:
+                        project_info = _require_unique_archive_member(infos, "project.json")
+                    else:
+                        project_info = next((zi for zi in infos if zi.filename == "project.json"), None)
+                        if project_info is None:
+                            raise ValueError(f"'{p.name}' has no project.json — invalid .sb3/.pmp archive.")
+                    if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
                         raise ValueError(
-                            f"Archive '{p.name}' expands to {total_uncompressed:,} bytes "
-                            f"(exceeds safety limit of {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,} bytes)."
+                            f"project.json expands to {project_info.file_size:,} bytes "
+                            f"(limit {SCRATCH_JSON_LIMIT_BYTES:,} bytes)."
                         )
-                if _require_unique_archive_member is not None:
-                    project_info = _require_unique_archive_member(infos, "project.json")
-                else:
-                    project_info = next((zi for zi in infos if zi.filename == "project.json"), None)
-                    if project_info is None:
-                        raise ValueError(f"'{p.name}' has no project.json — invalid .sb3/.pmp archive.")
-                if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
-                    raise ValueError(
-                        f"project.json expands to {project_info.file_size:,} bytes "
-                        f"(limit {SCRATCH_JSON_LIMIT_BYTES:,} bytes)."
-                    )
-                raw_json = zf.read(project_info)
-                for info in infos:
-                    if info.filename == "project.json" or info.is_dir():
-                        continue
-                    assets[info.filename] = zf.read(info)
+                    raw_json = zf.read(project_info)
+                    for info in infos:
+                        if info.filename == "project.json" or info.is_dir():
+                            continue
+                        assets[info.filename] = zf.read(info)
         except zipfile.BadZipFile as exc:
             raise ValueError(f"'{p.name}' is not a valid ZIP/.sb3/.pmp archive.") from exc
 
@@ -800,13 +825,12 @@ class ProjectStore:
         """Serialize project.json + assets to a temp ZIP, verify integrity, optionally
         back up the previous file, and atomically replace `path`."""
         p = ensure_file_path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
 
         if prune_unused_assets:
             used = ProjectStore.referenced_assets(project_data)
             assets = {k: v for k, v in assets.items() if k in used}
 
-        # Verify JSON round-trips cleanly before writing
+        # Verify JSON round-trips cleanly before writing.
         json_bytes = json.dumps(project_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         json.loads(json_bytes.decode("utf-8"))
 
@@ -814,23 +838,32 @@ class ProjectStore:
         if _validate_output_archive_names is not None:
             _validate_output_archive_names(["project.json", *assets.keys()])
 
-        # Check every referenced costume/sound asset exists in assets dict
+        # Check every referenced costume/sound asset exists in assets dict.
         missing = sorted(a for a in ProjectStore.referenced_assets(project_data) if a not in assets)
         if missing:
             raise ValueError(f"Refusing to save corrupted project; missing asset(s): {missing[:10]}")
 
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{p.stem}.", suffix=".tmp", dir=str(p.parent))
-        os.close(fd)
-        tmp_path = pathlib.Path(tmp_name)
         backup_path: Optional[str] = None
-        try:
-            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        size_bytes = 0
+        output_context = (
+            _atomic_output_file(p)
+            if _atomic_output_file is not None
+            else _legacy_atomic_output_file(p)
+        )
+        with output_context as temporary_stream:
+            with zipfile.ZipFile(
+                temporary_stream, "w", compression=zipfile.ZIP_DEFLATED
+            ) as zf:
                 zf.writestr("project.json", json_bytes)
                 for asset_name, blob in sorted(assets.items()):
                     zf.writestr(asset_name, blob)
 
-            # Post-write readback verification
-            with zipfile.ZipFile(tmp_path, "r") as zf:
+            temporary_stream.flush()
+            size_bytes = os.fstat(temporary_stream.fileno()).st_size
+            temporary_stream.seek(0)
+
+            # Verify the exact bytes that will be published, before replacement.
+            with zipfile.ZipFile(temporary_stream, "r") as zf:
                 bad = zf.testzip()
                 if bad is not None:
                     raise IOError(f"ZIP CRC verification failed on entry: {bad}")
@@ -842,19 +875,14 @@ class ProjectStore:
                 bdir = p.parent / BACKUP_DIR_NAME
                 backup_path = str(_create_project_backup(p, bdir))
 
-            os.replace(tmp_path, p)
-            # Keep AI read indexes coherent after every atomic project write.
-            _invalidate = globals().get("_invalidate_project_cache")
-            if callable(_invalidate):
-                _invalidate(str(p))
-        except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
-            raise
+        # Keep AI read indexes coherent after every atomic project write.
+        _invalidate = globals().get("_invalidate_project_cache")
+        if callable(_invalidate):
+            _invalidate(str(p))
 
         return {
             "path": str(p),
-            "size_bytes": p.stat().st_size,
+            "size_bytes": size_bytes,
             "project_json_bytes": len(json_bytes),
             "asset_count": len(assets),
             "backup_path": backup_path,
