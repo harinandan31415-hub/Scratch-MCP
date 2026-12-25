@@ -915,11 +915,8 @@ def atomic_output_file(
                     stream.close()
                 if temporary_handle is not None:
                     _windows_close_handle(temporary_handle)
-                if owns_parent:
-                    _windows_close_handle(parent_handle)
+                _windows_close_handle(parent_handle)
             return
-        if borrowed_anchor is not None:
-            raise PathPolicyError("A retained Windows runtime directory anchor is unavailable.")
         if _mode() == "strict":
             raise PathPolicyError(
                 "Strict workspace mode on Windows requires native handle-relative no-follow I/O."
