@@ -10981,6 +10981,7 @@ def build_server(transport: str = "stdio") -> Any:
             "7) Use vm_watch for variable/list/property changes, vm_debug for built-in block breakpoints, and vm_profile for execution counts/visited-block coverage; verify timing, extensions, and rendering in the real runtime when available.\n"
             "Output controls: project_context.max_chars (default 12000, max 40000), max_items (max 200), include_code=false by default. Tokens are a length/4 estimate, not a tokenizer count.\n"
             "Safety: never enable unsandboxed extensions without explicit user approval; keep edits transactional; retain backups; do not treat static impact analysis as a proof of runtime behavior.\n"
+            "Node installs: npm ci lifecycle scripts are disabled by default. A server host can explicitly allow them by setting SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS=1 before launching the server; this is not an MCP argument. Disabled scripts may leave dependencies that require install-time build/download hooks incomplete. When enabled, package scripts execute with the server OS identity and are not sandboxed. Check vm_setup_sidecar result fields npm_lifecycle_scripts_enabled and npm_lifecycle_scripts_policy.\\n"
         )
 
     @mcp.resource("scratch://guide/debugging")
