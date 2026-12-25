@@ -272,6 +272,9 @@ class _WindowsAppContainerDirectoryGrant:
                 )
 
             desired_access = 0x00020000 | 0x00040000 | 0x00000080 | 0x00100000
+            if low_integrity:
+                # LABEL_SECURITY_INFORMATION requires WRITE_OWNER on the handle.
+                desired_access |= 0x00080000
             share_mode = 0x00000001 | 0x00000002  # FILE_SHARE_READ | FILE_SHARE_WRITE
             flags = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
             self._kernel32.CreateFileW.argtypes = [
