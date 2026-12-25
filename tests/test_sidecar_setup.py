@@ -71,6 +71,62 @@ class SidecarSetupTests(unittest.TestCase):
             self.assertEqual(package["dependencies"]["@turbowarp/packager"], "2.3.4")
 
 
+
+    def test_runtime_subprocess_cwd_fallback_is_disabled_in_strict_mode(self) -> None:
+        runtime = Path(tempfile.gettempdir()) / "scratch-mcp-runtime-fallback"
+        anchor = object()
+        with patch.object(
+            LEGACY, "_directory_anchor_subprocess_cwd",
+            side_effect=LEGACY._PathPolicyError("procfs unavailable"),
+        ):
+            with patch.dict("os.environ", {"SCRATCH_MCP_PATH_MODE": "legacy"}, clear=False):
+                self.assertEqual(
+                    LEGACY._runtime_subprocess_cwd_kwargs(runtime, anchor),
+                    {"cwd": str(runtime)},
+                )
+            with patch.dict("os.environ", {"SCRATCH_MCP_PATH_MODE": "strict"}, clear=False):
+                with self.assertRaisesRegex(RuntimeError, "handle-backed"):
+                    LEGACY._runtime_subprocess_cwd_kwargs(runtime, anchor)
+
+    def test_node_sidecar_start_uses_legacy_cwd_when_native_directory_handles_unavailable(self) -> None:
+        runtime = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(runtime, ignore_errors=True))
+        (runtime / "sidecar.js").write_text("// sidecar", encoding="utf-8")
+        (runtime / "node_modules").mkdir()
+        client = LEGACY.NodeSidecarClient(str(runtime))
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = None
+                self.stdout = None
+
+            @staticmethod
+            def poll():
+                return 0
+
+        fake_process = FakeProcess()
+        env = {"SCRATCH_MCP_PATH_MODE": "legacy"}
+        with patch.dict("os.environ", env, clear=False), patch.object(
+            LEGACY.shutil, "which", return_value="/fake/node"
+        ), patch.object(
+            LEGACY, "_descriptor_relative_io_available", return_value=False
+        ), patch.object(
+            LEGACY, "_native_windows_handle_io_available", return_value=False
+        ), patch.object(
+            LEGACY, "_open_directory_anchor"
+        ) as open_anchor, patch.object(
+            LEGACY.subprocess, "Popen", return_value=fake_process
+        ) as popen, patch.object(LEGACY.threading, "Thread") as thread:
+            client._ensure_started()
+
+        open_anchor.assert_not_called()
+        args, kwargs = popen.call_args
+        self.assertEqual(args[0], ["/fake/node", str(runtime / "sidecar.js")])
+        self.assertEqual(kwargs["cwd"], str(runtime))
+        self.assertNotIn("pass_fds", kwargs)
+        thread.assert_called_once()
+        client.close()
+
     def test_node_sidecar_process_starts_from_anchored_runtime_directory(self) -> None:
         runtime = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(runtime, ignore_errors=True))
