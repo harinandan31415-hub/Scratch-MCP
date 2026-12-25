@@ -73,8 +73,8 @@ The modular Python package is canonical. The historic single-file implementation
 ## Next task order
 
 1. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary; exact starting-URL trust alone is insufficient. Runtime-root creation and npm/Node process cwd are now anchored on supported POSIX and native Windows backends; npm child-entry races remain a narrower residual limitation.
-2. Enforce connection-time redirect and DNS-rebinding protections for extension fetches.
-3. Design client/project-scoped runtime sessions and transaction ownership.
+2. Scope runtime sessions and transaction ownership by authenticated client and project; remove cross-client process-global state.
+3. Revisit npm-managed package-lock.json/node_modules child-entry write races; cwd anchoring does not eliminate same-user entry swaps.
 4. Continue modular extraction of project persistence/editing behind compatibility adapters and parity tests.
 5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
 
