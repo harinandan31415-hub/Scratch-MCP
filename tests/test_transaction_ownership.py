@@ -68,6 +68,49 @@ class TransactionOwnershipTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertTrue(first.startswith("stdio:"))
 
+
+    def test_runtime_sessions_are_isolated_by_owner_and_project(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project_a = Path(td) / "a.sb3"
+            project_b = Path(td) / "b.sb3"
+            project_a.write_bytes(b"a")
+            project_b.write_bytes(b"b")
+
+            first = LEGACY._get_runtime_session("owner-a", str(project_a))
+            same = LEGACY._get_runtime_session("owner-a", str(project_a))
+            other_owner = LEGACY._get_runtime_session("owner-b", str(project_a))
+            other_project = LEGACY._get_runtime_session("owner-a", str(project_b))
+            try:
+                self.assertIs(first, same)
+                self.assertIsNot(first, other_owner)
+                self.assertIsNot(first, other_project)
+                self.assertIsNot(other_owner, other_project)
+                self.assertIsNot(first.builtin_vm, other_owner.builtin_vm)
+                self.assertIsNot(first.builtin_vm, other_project.builtin_vm)
+                self.assertIsNot(first.node_sidecar, other_owner.node_sidecar)
+                self.assertIsNot(first.node_sidecar, other_project.node_sidecar)
+            finally:
+                LEGACY._discard_runtime_session("owner-a", str(project_a))
+                LEGACY._discard_runtime_session("owner-b", str(project_a))
+                LEGACY._discard_runtime_session("owner-a", str(project_b))
+
+    def test_runtime_engine_selection_is_session_scoped(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project_a = Path(td) / "a.sb3"
+            project_b = Path(td) / "b.sb3"
+            project_a.write_bytes(b"a")
+            project_b.write_bytes(b"b")
+            first = LEGACY._get_runtime_session("owner-a", str(project_a))
+            second = LEGACY._get_runtime_session("owner-b", str(project_b))
+            try:
+                first.active_vm_engine = "turbowarp"
+                self.assertEqual(first.active_vm_engine, "turbowarp")
+                self.assertEqual(second.active_vm_engine, "builtin")
+            finally:
+                LEGACY._discard_runtime_session("owner-a", str(project_a))
+                LEGACY._discard_runtime_session("owner-b", str(project_b))
+
+
     def test_http_scope_uses_verified_oauth_identity_not_headers(self) -> None:
         token = SimpleNamespace(
             client_id="scratch-editor",
