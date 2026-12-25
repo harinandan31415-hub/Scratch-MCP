@@ -79,6 +79,15 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("scope.Object.defineProperty(scope, name", source)
         self.assertIn("Object.prototype.hasOwnProperty.call", source)
 
+    def test_blocked_network_constructors_cannot_be_recovered_from_prototype(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertIn("Object.prototype.hasOwnProperty.call(prototype, 'constructor')", source)
+        self.assertIn("scope.Object.defineProperty(prototype, 'constructor'", source)
+        self.assertIn("scope.Object.defineProperty(scope, 'Worker'", source)
+        self.assertIn("scope.Object.defineProperty(scope.Worker.prototype, 'constructor'", source)
+        self.assertIn("scope.Object.defineProperty(scope.SharedWorker.prototype, 'constructor'", source)
+        self.assertIn("scope.Object.defineProperty(scope, 'SharedWorker'", source)
+
 
 if __name__ == "__main__":
     unittest.main()
