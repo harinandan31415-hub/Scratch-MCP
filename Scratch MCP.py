@@ -456,6 +456,8 @@ try:
     )
     from scratch_mcp.security.paths import (
         PathPolicyError as _PathPolicyError,
+        atomic_output_file as _atomic_output_file,
+        open_authorized_file as _open_authorized_file,
         path_policy_status as _path_policy_status,
         resolve_configured_path as _resolve_configured_path,
     )
@@ -475,6 +477,8 @@ except ImportError as _security_exc:
     _validate_output_archive_names = None
     _validate_archive_infos = None
     _PathPolicyError = PermissionError
+    _atomic_output_file = None
+    _open_authorized_file = None
     _path_policy_status = None
     _resolve_configured_path = None
     _validate_extension_url = None
