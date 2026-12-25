@@ -155,20 +155,20 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         async with (
                             httpx2.AsyncClient(
                                 transport=httpx2.ASGITransport(app=app),
-                                base_url="http://localhost",
+                                base_url="http://localhost:8000",
                                 headers={"Authorization": f"Bearer {token_a_value}"},
                             ) as http_a,
                             httpx2.AsyncClient(
                                 transport=httpx2.ASGITransport(app=app),
-                                base_url="http://localhost",
+                                base_url="http://localhost:8000",
                                 headers={"Authorization": f"Bearer {token_b_value}"},
                             ) as http_b,
                         ):
                             async with Client(
-                                streamable_http_client("http://localhost/mcp", http_client=http_b)
+                                streamable_http_client("http://localhost:8000/mcp", http_client=http_b)
                             ) as client_b:
                                 async with Client(
-                                    streamable_http_client("http://localhost/mcp", http_client=http_a)
+                                    streamable_http_client("http://localhost:8000/mcp", http_client=http_a)
                                 ) as client_a:
                                     # Both principals load the same file but get independent VMs.
                                     await self._load(client_a, shared_project)
@@ -234,7 +234,7 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 # Reconnect A using the same verified principal. Owner-scoped
                                 # project state survives the short-lived MCP transport session.
                                 async with Client(
-                                    streamable_http_client("http://localhost/mcp", http_client=http_a)
+                                    streamable_http_client("http://localhost:8000/mcp", http_client=http_a)
                                 ) as reconnected_a:
                                     self.assertEqual(
                                         (await self._inspect(reconnected_a, "summary"))["projectPath"],
