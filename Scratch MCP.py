@@ -3913,10 +3913,14 @@ function fetchPinnedExtensionResponse(parsed, pinnedAddress, requestHeaders = {}
       timeout: 15000
     };
     if (parsed.protocol === 'https:') {
-      options.servername = net.isIP(originalHostname) === 0 ? parsed.hostname : undefined;
-      options.rejectUnauthorized = true;
-      options.checkServerIdentity = (_hostname, certificate) =>
-        tls.checkServerIdentity(originalHostname, certificate);
+      const tlsOptions = {
+        servername: parsed.hostname,
+        rejectUnauthorized: true,
+        checkServerIdentity: (_hostname, certificate) =>
+          tls.checkServerIdentity(originalHostname, certificate)
+      };
+      if (net.isIP(originalHostname) !== 0) delete tlsOptions.servername;
+      Object.assign(options, tlsOptions);
     }
 
     let settled = false;
