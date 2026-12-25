@@ -8637,7 +8637,17 @@ def _impl_project_edit_impl(
         work_dir = tempfile.mkdtemp(prefix=".scratch-mcp-edit-", dir=str(source.parent))
         try:
             staged = pathlib.Path(work_dir) / source.name
-            shutil.copy2(source, staged)
+            if _exclusive_output_file is not None:
+                with _authorized_input_stream(source) as source_stream:
+                    with _exclusive_output_file(
+                        staged, create_parents=False
+                    ) as staged_stream:
+                        shutil.copyfileobj(
+                            source_stream, staged_stream, 1024 * 1024
+                        )
+            else:
+                # Frozen v4 fallback when the v5 path helpers are unavailable.
+                shutil.copy2(source, staged)
             base_fingerprint = _project_fingerprint(str(source))
             # Finish all fallible initialization before publishing the session.
             _, archive, idx, _ = _get_project_index(str(staged))
