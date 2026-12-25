@@ -290,7 +290,7 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     self.assertEqual(
                                         (await self._inspect(reconnected_a, "summary"))["frames"], 1
                                     )
-                                    self.assertEqual((await self._inspect(client_b, "summary"))["frames"], 7)
+                                    self.assertEqual((await self._inspect(client_b, "summary"))["frames"], 11)
 
                                     # Removing B's owner/project session must not affect A.
                                     LEGACY._discard_runtime_session(owner_b, str(shared_project))
