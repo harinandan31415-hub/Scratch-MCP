@@ -42,6 +42,7 @@ class LinuxProcessSandboxCommandTests(unittest.TestCase):
         self.assertIn("/usr", command)
         self.assertIn("--tmpfs", command)
         self.assertIn("--clearenv", command)
+        self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
         self.assertIn("--setenv", command)
         self.assertIn("HOME", command)
         self.assertIn("--bind", command)

@@ -160,6 +160,7 @@ def build_linux_bubblewrap_command(
         "--setenv", "TMPDIR", "/tmp",
         "--setenv", "npm_config_cache", "/tmp/npm-cache",
         "--setenv", "npm_config_offline", "true",
+        "--cap-drop", "ALL",
         "--",
         str(npm_path),
         "rebuild",
