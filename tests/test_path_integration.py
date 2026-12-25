@@ -519,5 +519,37 @@ class LegacyPathIntegrationTests(unittest.TestCase):
             self.assertEqual(outside_checkpoint.read_bytes(), b"external checkpoint sentinel")
 
 
+
+    def test_decompiler_working_directory_is_authorized_project_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "input.sb3"
+            project_path.write_bytes(b"placeholder project input")
+            captured = {}
+
+            def fake_run(command, **kwargs):
+                captured["command"] = list(command)
+                captured.update(kwargs)
+                return LEGACY.subprocess.CompletedProcess(
+                    command, 0, stdout="ok", stderr=""
+                )
+
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(
+                LEGACY.shutil, "which",
+                side_effect=lambda name: "/fake/sb2gs" if name == "sb2gs" else None,
+            ), patch.object(LEGACY.subprocess, "run", side_effect=fake_run):
+                result = LEGACY._impl_goboscript_bridge(
+                    "decompile", path=str(project_path)
+                )
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(captured.get("cwd"), str(workspace.resolve()))
+
+
 if __name__ == "__main__":
     unittest.main()
