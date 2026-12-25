@@ -94,6 +94,32 @@ class TransactionOwnershipTests(unittest.TestCase):
                 LEGACY._discard_runtime_session("owner-b", str(project_a))
                 LEGACY._discard_runtime_session("owner-a", str(project_b))
 
+
+    def test_live_vm_component_proxies_are_context_local(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "project.sb3"
+            project.write_bytes(b"project")
+            first = LEGACY._get_runtime_session("owner-a", str(project))
+            second = LEGACY._get_runtime_session("owner-b", str(project))
+            first.builtin_vm.test_owner_marker = "owner-a"
+            second.builtin_vm.test_owner_marker = "owner-b"
+            first.node_sidecar.test_owner_marker = "sidecar-a"
+            second.node_sidecar.test_owner_marker = "sidecar-b"
+            try:
+                with LEGACY._bind_runtime_session(first):
+                    self.assertEqual(LEGACY.BUILTIN_VM.test_owner_marker, "owner-a")
+                    self.assertEqual(LEGACY.NODE_SIDECAR.test_owner_marker, "sidecar-a")
+                    LEGACY._set_active_vm_engine("turbowarp")
+                    self.assertEqual(LEGACY.ACTIVE_VM_ENGINE, "turbowarp")
+
+                with LEGACY._bind_runtime_session(second):
+                    self.assertEqual(LEGACY.BUILTIN_VM.test_owner_marker, "owner-b")
+                    self.assertEqual(LEGACY.NODE_SIDECAR.test_owner_marker, "sidecar-b")
+                    self.assertEqual(LEGACY.ACTIVE_VM_ENGINE, "builtin")
+            finally:
+                LEGACY._discard_runtime_session("owner-a", str(project))
+                LEGACY._discard_runtime_session("owner-b", str(project))
+
     def test_runtime_engine_selection_is_session_scoped(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project_a = Path(td) / "a.sb3"
