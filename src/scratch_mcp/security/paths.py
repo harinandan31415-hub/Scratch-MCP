@@ -292,7 +292,7 @@ def exclusive_output_file(
     if descriptor_relative_io_available():
         parent_fd = _open_directory_fd(resolved.parent, create=create_parents)
         flags = (
-            os.O_WRONLY
+            os.O_RDWR
             | os.O_CREAT
             | os.O_EXCL
             | os.O_NOFOLLOW
@@ -326,7 +326,7 @@ def exclusive_output_file(
 
     if create_parents:
         resolved.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
     file_fd = os.open(str(resolved), flags, mode)
     created = True
     try:
