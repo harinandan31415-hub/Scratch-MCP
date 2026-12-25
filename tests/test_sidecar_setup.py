@@ -20,6 +20,28 @@ SPEC.loader.exec_module(LEGACY)
 
 
 class SidecarSetupTests(unittest.TestCase):
+    def test_screenshot_uses_exported_scaffolding_min_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
+            result = client.setup(
+                install=False,
+                include_penguinmod=False,
+                include_packager=False,
+                include_scaffolding=False,
+            )
+            generated_sidecar = Path(result["sidecar_js"]).read_text(
+                encoding="utf-8"
+            )
+
+        self.assertIn(
+            "require.resolve('@turbowarp/scaffolding/min')",
+            generated_sidecar,
+        )
+        self.assertNotIn(
+            "require.resolve('@turbowarp/scaffolding/dist/scaffolding-min.js')",
+            generated_sidecar,
+        )
+
     def test_install_requires_exact_dependency_pins(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
@@ -30,7 +52,7 @@ class SidecarSetupTests(unittest.TestCase):
                 ):
                     import os
                     os.environ.pop(name, None)
-                with self.assertRaisesRegex(ValueError, "exact x.y.z"):
+                with self.assertRaisesRegex(ValueError, "exact registry version pins"):
                     client.setup(install=True)
 
     def test_penguinmod_vm_uses_official_git_repository_and_full_commit_pin(self) -> None:

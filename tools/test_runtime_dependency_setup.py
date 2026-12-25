@@ -138,7 +138,7 @@ assert.ok(scratchVmInstance.runtime, 'Scratch VM must instantiate');
 assert.ok(penguinmodVmInstance.runtime, 'PenguinMod VM must instantiate');
 const packager = require('@turbowarp/packager');
 const playwright = require('playwright');
-const scaffolding = require.resolve('@turbowarp/scaffolding/dist/scaffolding-min.js');
+const scaffolding = require.resolve('@turbowarp/scaffolding/min');
 assert.equal(typeof ScratchVM, 'function', 'scratch-vm must export a VM constructor');
 assert.equal(typeof PenguinModVM, 'function', 'penguinmod-vm alias must export a VM constructor');
 assert.ok(packager, 'TurboWarp Packager must load');

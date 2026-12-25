@@ -4203,7 +4203,7 @@ async function handle(method, params = {}) {
     }
     case 'screenshot': {
       const { chromium } = require('playwright');
-      const scaffPkg = require.resolve('@turbowarp/scaffolding/dist/scaffolding-min.js');
+      const scaffPkg = require.resolve('@turbowarp/scaffolding/min');
       const scaffCode = fs.readFileSync(scaffPkg, 'utf8');
       const projectB64 = fs.readFileSync(params.path).toString('base64');
       const browser = await chromium.launch({ headless: true });
