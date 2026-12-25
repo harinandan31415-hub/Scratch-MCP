@@ -44,8 +44,10 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Enforce screenshot extension HTTP(S) policy at the connection boundary: resolve and validate the complete DNS answer set, dial a pinned public IP, preserve the original TLS identity, allow exact trusted GET URLs only, and reject redirects.
 - [x] Restrict screenshot browser egress: block service workers and WebSockets, disable WebRTC/WebTransport/EventSource, recursively guard dedicated workers, and block SharedWorker.
 - [ ] Add an equivalent connection-pinned transport to the persistent Node VM before enabling remote extension loads there; it currently fails closed.
-- [x] Bind project-edit transactions to authenticated owner scopes and isolate VM/Node runtime sessions by authenticated owner plus canonical project path. Pathless VM controls resolve the owner's active project; process-default VMs remain only for CLI/self-test compatibility.
-- [ ] Add live MCP multi-client integration tests for owner isolation, project switching, pathless VM controls, and teardown; the current CI evidence is unit/regression-level.
+- [x] Bind project-edit transactions to authenticated owner scopes and isolate VM/Node runtime sessions by authenticated owner plus canonical project path. Pathless VM controls resolve only the owner's active project; process-default VMs remain only for CLI/self-test compatibility.
+- [x] Bind stateful VM tools and project-edit test runs to SDK-injected request context; use ContextVar-backed VM/sidecar proxies and per-session engine selection.
+- [x] Activate a project only after successful load; prune/evict idle sessions without closing one that is currently in use. Push/PR CI passed 165 Ubuntu tests and the Windows filesystem suites.
+- [ ] Add live MCP multi-client integration tests for two concurrent owners, project switching, pathless controls, and teardown; current evidence is request-context/unit regression coverage rather than two live transport connections.
 - [ ] Add the remaining adversarial, interruption, rollback, and cross-client integration tests.
 
 **Exit:** no known transaction data-loss race; workspace enforcement works for every file path; risky extension actions require real authorization; session isolation has tests.
@@ -118,7 +120,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Add live MCP multi-client integration tests for owner/project runtime routing, project switching, pathless controls, and cleanup; current unit/regression CI proves separate registry instances and context-local proxies.
+1. Add live MCP multi-client integration tests for two simultaneous owners, project switching, pathless controls, and cleanup; current unit/regression CI covers owner resolution, runtime context routing, and activation lifecycle but not two live transport connections.
 2. Decide whether npm installation and lifecycle scripts require a restricted process identity or OS sandbox. The install tree is staged and published safely, but same-identity code is not sandboxed.
 3. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
 4. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.

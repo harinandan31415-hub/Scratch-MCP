@@ -56,6 +56,7 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 - Use private temporary directories and clean them on success, failure, timeout, and cancellation. Transaction-begin source staging uses an authorized input stream and exclusive destination creation. Batch snapshots copy from an authorized staged-project handle into an exclusive file; failed batches restore from an authorized snapshot stream through atomic publication anchored to the private transaction directory. Snapshot files are deleted through `unlink_file_in_directory()`; the transaction directory is recursively removed with `remove_tree_in_directory()` through the retained parent anchor. Rollback cleanup failures leave the session registered; expired-session pruning logs and retains failures for retry; a cleanup error after a successful save is reported separately from the committed status. If initialization itself fails and cleanup also fails, the original error is preserved with the cleanup failure attached and logged.
 - Continuously drain subprocess output; cap retained logs; validate response IDs and sizes.
 - Do not expose internal sidecar control methods to untrusted clients.
+- Keep process-wide VM objects only as CLI/self-test fallbacks. Server requests must bind an owner/project RuntimeSession; each session owns its NodeSidecarClient and active engine value. Do not add model-visible owner/session parameters to the frozen v4 tool signatures; SDK Context is injected by the server framework.
 
 ## HTTP and client isolation
 
@@ -63,6 +64,10 @@ Define independent limits for compressed bytes, total decompressed bytes, indivi
 - HTTP binds to loopback by default.
 - Non-loopback binding requires authentication, origin checks, and explicit configuration.
 - Isolate client workspaces, transactions, runtime sessions, and logs.
+- Derive stateful operation ownership from the MCP SDK's verified OAuth identity for HTTP; do not use caller-supplied client ID headers or _meta as identity. Stdio uses a process-local scope. Anonymous/stateless HTTP requests without a verified token fail closed for transactions and VM state. The standalone server does not configure an OAuth verifier itself; the host must supply verified auth context.
+- Project-edit transaction IDs are bound to their creating owner. VM runtime sessions are keyed by owner_scope and canonical_project_path and each owns an independent built-in VM, Node sidecar, engine selection, and session lock. ContextVar-backed compatibility proxies route legacy VM code to the session bound to the current SDK-injected request context.
+- Pathless VM controls resolve only the current owner's active project. The active pointer changes only after the load/tool body succeeds; failed loads do not replace the prior active project. Session pruning/eviction acquires the session lock before disposing a sidecar, and server shutdown closes all remaining sessions.
+- The frozen v4 tool surface has no explicit runtime-session selector, so one project is active per owner at a time. This is owner/project isolation within one server process, not an OS sandbox; sidecar processes still run under the server's OS identity. Current CI proves unit/regression owner routing, not isolation across two live transport connections.
 - Apply request-size and rate limits.
 - Never assume a process-global VM or transaction ID is safe to share between clients.
 
