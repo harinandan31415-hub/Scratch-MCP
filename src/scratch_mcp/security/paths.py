@@ -105,7 +105,12 @@ def descriptor_relative_io_available() -> bool:
     return _DESCRIPTOR_RELATIVE_IO_AVAILABLE
 
 
-def _open_directory_fd(path: pathlib.Path, *, create: bool = False) -> int:
+def _open_directory_fd(
+    path: pathlib.Path,
+    *,
+    create: bool = False,
+    create_mode: int = 0o777,
+) -> int:
     """Open an absolute directory by walking each component without following links."""
     if not descriptor_relative_io_available():
         raise NotImplementedError("Descriptor-relative filesystem operations are unavailable.")
@@ -128,7 +133,7 @@ def _open_directory_fd(path: pathlib.Path, *, create: bool = False) -> int:
                 if not create:
                     raise
                 try:
-                    os.mkdir(component, 0o777, dir_fd=descriptor)
+                    os.mkdir(component, create_mode, dir_fd=descriptor)
                 except FileExistsError:
                     pass
                 child = os.open(component, flags, dir_fd=descriptor)
@@ -910,8 +915,11 @@ def atomic_output_file(
                     stream.close()
                 if temporary_handle is not None:
                     _windows_close_handle(temporary_handle)
-                _windows_close_handle(parent_handle)
+                if owns_parent:
+                    _windows_close_handle(parent_handle)
             return
+        if borrowed_anchor is not None:
+            raise PathPolicyError("A retained Windows runtime directory anchor is unavailable.")
         if _mode() == "strict":
             raise PathPolicyError(
                 "Strict workspace mode on Windows requires native handle-relative no-follow I/O."
@@ -958,12 +966,24 @@ def unlink_file_in_directory(
     pathname fallback; strict mode fails closed.
     """
     name = _validate_child_filename(filename)
-    root = pathlib.Path(directory).expanduser()
-    if not root.is_absolute():
-        root = pathlib.Path(os.path.abspath(root))
+    borrowed_anchor = directory if isinstance(directory, DirectoryAnchor) else None
+    if borrowed_anchor is not None:
+        if borrowed_anchor.closed:
+            raise PathPolicyError("The supplied runtime directory anchor is closed.")
+        root = borrowed_anchor.path
+    else:
+        root = pathlib.Path(directory).expanduser()
+        if not root.is_absolute():
+            root = pathlib.Path(os.path.abspath(root))
 
     if descriptor_relative_io_available():
-        parent_fd = _open_directory_fd(root)
+        owns_parent = borrowed_anchor is None
+        if borrowed_anchor is not None:
+            if borrowed_anchor.descriptor is None:
+                raise PathPolicyError("The supplied runtime directory anchor has no POSIX descriptor.")
+            parent_fd = borrowed_anchor.descriptor
+        else:
+            parent_fd = _open_directory_fd(root)
         try:
             try:
                 os.unlink(name, dir_fd=parent_fd)
@@ -1045,14 +1065,27 @@ def open_directory_anchor(
     directory: str | os.PathLike[str],
     *,
     writable: bool = True,
+    create: bool = False,
+    create_mode: int = 0o700,
 ) -> DirectoryAnchor:
-    """Open a directory once and retain a no-follow, handle-relative anchor."""
+    """Open or securely create a directory and retain a no-follow anchor.
+
+    POSIX walks from the filesystem root using O_NOFOLLOW and creates missing
+    components relative to the already-open parent descriptor. Newly created
+    components use create_mode (0700 by default). Windows performs the same
+    component-by-component operation with native relative handles; retained
+    handles deny delete-sharing while the anchor is active.
+    """
     root = _absolute_directory_path(directory)
     if descriptor_relative_io_available():
-        return DirectoryAnchor(root, descriptor=_open_directory_fd(root))
+        return DirectoryAnchor(
+            root,
+            descriptor=_open_directory_fd(root, create=create, create_mode=create_mode),
+        )
     if os.name == "nt" and native_windows_handle_io_available():
         return DirectoryAnchor(
-            root, handle=_windows_open_directory_handle(root, writable=writable)
+            root,
+            handle=_windows_open_directory_handle(root, create=create, writable=writable),
         )
     raise PathPolicyError(
         "Safe directory anchoring requires POSIX descriptor-relative or native Windows handle-relative I/O."
@@ -1230,14 +1263,21 @@ def atomic_output_file_in_directory(
                 pass
             raise
         finally:
-            os.close(parent_fd)
+            if owns_parent:
+                os.close(parent_fd)
         return
 
     if os.name == "nt":
         if native_windows_handle_io_available():
-            parent_handle = _windows_open_directory_handle(
-                root, writable=True
-            )
+            owns_parent = borrowed_anchor is None
+            if borrowed_anchor is not None:
+                if borrowed_anchor.handle is None:
+                    raise PathPolicyError("The supplied runtime directory anchor has no Windows handle.")
+                parent_handle = borrowed_anchor.handle
+            else:
+                parent_handle = _windows_open_directory_handle(
+                    root, writable=True
+                )
             temporary_name = f".{name}.{secrets.token_hex(16)}.tmp"
             temporary_handle = None
             stream = None

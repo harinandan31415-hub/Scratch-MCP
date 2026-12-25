@@ -464,6 +464,9 @@ try:
         unlink_file_in_directory as _unlink_file_in_directory,
         exclusive_output_file as _exclusive_output_file,
         open_authorized_file as _open_authorized_file,
+        open_directory_anchor as _open_directory_anchor,
+        descriptor_relative_io_available as _descriptor_relative_io_available,
+        native_windows_handle_io_available as _native_windows_handle_io_available,
         path_policy_status as _path_policy_status,
         resolve_configured_path as _resolve_configured_path,
     )
@@ -490,6 +493,9 @@ except ImportError as _security_exc:
     _unlink_file_in_directory = None
     _exclusive_output_file = None
     _open_authorized_file = None
+    _open_directory_anchor = None
+    _descriptor_relative_io_available = None
+    _native_windows_handle_io_available = None
     _path_policy_status = None
     _resolve_configured_path = None
     _validate_extension_url = None
@@ -793,10 +799,17 @@ def _atomic_output_stream(path: str | os.PathLike[str]):
 
 
 @contextlib.contextmanager
-def _atomic_runtime_child_stream(directory: str | os.PathLike[str], filename: str):
-    """Publish a fixed host-managed runtime child through a directory anchor."""
+def _atomic_runtime_child_stream(
+    directory: str | os.PathLike[str],
+    filename: str,
+    *,
+    anchor: Any = None,
+):
+    """Publish a fixed host-managed runtime child through its retained directory anchor."""
     if _atomic_output_file_in_directory is not None:
-        output_context = _atomic_output_file_in_directory(directory, filename)
+        output_context = _atomic_output_file_in_directory(
+            anchor if anchor is not None else directory, filename
+        )
     else:
         mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
         if mode == "strict":
@@ -3949,7 +3962,17 @@ class NodeSidecarClient:
     """Lazy persistent JSON-RPC bridge to the local Node.js TurboWarp/PenguinMod sidecar."""
 
     def __init__(self, runtime_dir: Optional[str] = None) -> None:
-        self.runtime_dir = pathlib.Path(runtime_dir or os.environ.get("SCRATCH_MCP_RUNTIME_DIR", SIDECAR_DEFAULT_DIR)).resolve()
+        configured_runtime = (
+            runtime_dir
+            if runtime_dir is not None
+            else os.environ.get("SCRATCH_MCP_RUNTIME_DIR")
+        )
+        self._runtime_dir_is_host_default = configured_runtime is None
+        if configured_runtime is None:
+            configured_runtime = SIDECAR_DEFAULT_DIR
+        self.runtime_dir = pathlib.Path(configured_runtime).expanduser()
+        if not self.runtime_dir.is_absolute():
+            self.runtime_dir = pathlib.Path(os.path.abspath(self.runtime_dir))
         self._proc: Optional[subprocess.Popen[str]] = None
         self._stdout_lines: Optional[queue.Queue[Optional[str]]] = None
         self._stderr_file: Any = None
@@ -3958,7 +3981,9 @@ class NodeSidecarClient:
 
     def _runtime_child_path(self, name: str) -> pathlib.Path:
         """Resolve a fixed sidecar child and refuse symlink escapes from its root."""
-        root = self.runtime_dir.expanduser().resolve()
+        root = self.runtime_dir.expanduser()
+        if not root.is_absolute():
+            root = pathlib.Path(os.path.abspath(root))
         candidate = root / name
         try:
             resolved = candidate.resolve(strict=False)
@@ -3980,17 +4005,74 @@ class NodeSidecarClient:
         )
 
     def setup(self, *, install: bool = False, include_penguinmod: bool = False, include_packager: bool = True, include_scaffolding: bool = False) -> dict[str, Any]:
-        # The default is a host-managed app-data directory. Explicit runtime_dir
-        # arguments are authorized by vm_setup_sidecar before reaching this method.
-        self.runtime_dir = self.runtime_dir.expanduser().resolve()
-        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        """Prepare the host-managed runtime root before writing any sidecar files."""
+        requested_root = self.runtime_dir.expanduser()
+        if not requested_root.is_absolute():
+            requested_root = pathlib.Path(os.path.abspath(requested_root))
+
+        # The default app-data root is host-managed. Explicit paths must pass the
+        # configured workspace policy before any directory is created.
+        if not self._runtime_dir_is_host_default:
+            requested_root = ensure_file_path(str(requested_root))
+        self.runtime_dir = requested_root
+
+        has_native_anchor = bool(
+            _open_directory_anchor is not None
+            and (
+                (_descriptor_relative_io_available is not None and _descriptor_relative_io_available())
+                or (
+                    os.name == "nt"
+                    and _native_windows_handle_io_available is not None
+                    and _native_windows_handle_io_available()
+                )
+            )
+        )
+        anchor = None
+        if has_native_anchor:
+            anchor = _open_directory_anchor(
+                requested_root,
+                writable=True,
+                create=True,
+                create_mode=0o700,
+            )
+            self.runtime_dir = anchor.path
+        else:
+            mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
+            if mode == "strict":
+                raise RuntimeError(
+                    "Strict mode requires native no-follow directory creation for the runtime root."
+                )
+            # Compatibility fallback only when no native directory backend exists.
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            return self._setup_with_anchor(
+                anchor,
+                install=install,
+                include_penguinmod=include_penguinmod,
+                include_packager=include_packager,
+                include_scaffolding=include_scaffolding,
+            )
+        finally:
+            if anchor is not None:
+                anchor.close()
+
+    def _setup_with_anchor(
+        self,
+        anchor,
+        *,
+        install: bool,
+        include_penguinmod: bool,
+        include_packager: bool,
+        include_scaffolding: bool,
+    ) -> dict[str, Any]:
         # Authorize each generated/consumed child, not just the runtime root:
         # a pre-existing symlink must not redirect writes or npm into another tree.
         sidecar_path = self._runtime_child_path("sidecar.js")
         package_json = self._runtime_child_path("package.json")
         lock_path = self._runtime_child_path("package-lock.json")
         _node_modules_path = self._runtime_child_path("node_modules")
-        with _atomic_runtime_child_stream(self.runtime_dir, "sidecar.js") as sidecar_stream:
+        with _atomic_runtime_child_stream(self.runtime_dir, "sidecar.js", anchor=anchor) as sidecar_stream:
             sidecar_stream.write(_NODE_SIDECAR_JS.encode("utf-8"))
         version_env = {
             "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
@@ -4031,7 +4113,7 @@ class NodeSidecarClient:
             "dependencies": deps,
         }
         package_bytes = (json.dumps(pkg, indent=2) + chr(10)).encode("utf-8")
-        with _atomic_runtime_child_stream(self.runtime_dir, "package.json") as package_stream:
+        with _atomic_runtime_child_stream(self.runtime_dir, "package.json", anchor=anchor) as package_stream:
             package_stream.write(package_bytes)
 
         result: dict[str, Any] = {
@@ -9579,6 +9661,7 @@ def build_server() -> Any:
         """Generate the Node.js TurboWarp/PenguinMod VM sidecar & package.json, and optionally run `npm install`."""
         if runtime_dir:
             NODE_SIDECAR.runtime_dir = ensure_file_path(runtime_dir)
+            NODE_SIDECAR._runtime_dir_is_host_default = False
         return NODE_SIDECAR.setup(
             install=install,
             include_penguinmod=include_penguinmod,
