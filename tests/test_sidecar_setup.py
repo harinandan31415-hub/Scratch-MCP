@@ -79,5 +79,38 @@ class SidecarSetupTests(unittest.TestCase):
                 self.assertTrue(client.is_ready())
 
 
+
+    def test_setup_rejects_runtime_child_symlinks_that_escape_runtime_root(self) -> None:
+        for child_name in ("sidecar.js", "package.json", "package-lock.json", "node_modules"):
+            with self.subTest(child=child_name), tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                runtime = base / "runtime"
+                outside = base / "outside"
+                runtime.mkdir()
+                outside.mkdir()
+                link = runtime / child_name
+
+                if child_name == "node_modules":
+                    target = outside / "modules"
+                    target.mkdir()
+                    try:
+                        link.symlink_to(target, target_is_directory=True)
+                    except (OSError, NotImplementedError):
+                        self.skipTest("Directory symlinks are unavailable")
+                else:
+                    target = outside / child_name
+                    target.write_text("outside sentinel", encoding="utf-8")
+                    try:
+                        link.symlink_to(target)
+                    except (OSError, NotImplementedError):
+                        self.skipTest("File symlinks are unavailable")
+
+                client = LEGACY.NodeSidecarClient(str(runtime))
+                with self.assertRaises(PermissionError):
+                    client.setup(install=False)
+
+                if child_name != "node_modules":
+                    self.assertEqual(target.read_text(encoding="utf-8"), "outside sentinel")
+
 if __name__ == "__main__":
     unittest.main()
