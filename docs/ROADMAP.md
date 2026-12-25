@@ -48,7 +48,7 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Bind stateful VM tools and project-edit test runs to SDK-injected request context; use ContextVar-backed VM/sidecar proxies and per-session engine selection.
 - [x] Activate a project only after successful load; prune/evict idle sessions without closing one that is currently in use. Push/PR CI passed 165 Ubuntu tests and the Windows filesystem suites.
 - [x] Add authenticated MCP multi-client Streamable HTTP integration coverage over the SDK's ASGI transport: two verified owners load the same project into independent VMs, interleave controls, switch one owner to a second project, reconnect the same principal, and dispose the other owner's session without cross-client leakage.
-- [ ] Add overlapping/concurrent-request stress tests that deliberately overlap calls from two authenticated owners and verify ContextVar binding, active-project routing, and per-session locking under concurrent execution.
+- [x] Add overlapping/concurrent-request stress coverage: two verified MCP clients execute VM steps simultaneously behind a thread barrier, and each worker asserts its ContextVar resolves to its own owner/project/VM. Push CI run 51769332421 passed the 166-test suite.
 - [ ] Add the remaining adversarial, interruption, rollback, and cross-client integration tests.
 
 **Exit:** no known transaction data-loss race; workspace enforcement works for every file path; risky extension actions require real authorization; session isolation has tests.
@@ -89,7 +89,7 @@ The modular Python package is the source of truth. A single-file build is option
 ## Stage 5 — Runtime, debugging, and behavioral verification
 
 - Make Scratch, TurboWarp, and PenguinMod runtime adapters explicit and independently testable.
-- Replace process-global runtime state with client/project-scoped sessions. **Implemented on v5-next:** owner/project registry, per-session built-in VM and Node sidecar, context-local compatibility proxies, active-project routing, bounded lifecycle, and cleanup. Authenticated multi-client Streamable HTTP integration now covers owner/project switching, reconnect, and disposal over ASGI; overlapping-request stress tests and real-runtime conformance remain.
+- Replace process-global runtime state with client/project-scoped sessions. **Implemented on v5-next:** owner/project registry, per-session built-in VM and Node sidecar, context-local compatibility proxies, active-project routing, bounded lifecycle, and cleanup. Authenticated Streamable HTTP/ASGI integration covers owner/project switching, reconnect, disposal, and overlapping VM calls across two verified clients. Real-network deployment and matching real-runtime conformance remain.
 - Expand deterministic input simulation, stepping, state snapshots, breakpoints, watches, profiling, and screenshots where each engine supports them.
 - Build a real-runtime conformance suite for representative projects.
 - Define the built-in Python VM's supported opcode/semantics matrix; never present it as a complete replacement for real runtimes.
@@ -121,11 +121,10 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Add overlapping/concurrent-request stress tests for two verified owners, proving ContextVar isolation and per-session lock behavior while VM operations execute at the same time.
-2. Decide whether npm installation and lifecycle scripts require a restricted process identity or OS sandbox. The install tree is staged and published safely, but same-identity code is not sandboxed.
-3. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
-4. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
-5. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
-6. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
+1. Decide whether npm installation and lifecycle scripts need a restricted process identity or OS sandbox. The install tree is staged and published safely, but same-identity code is not sandboxed.
+2. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
+3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
+4. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
+5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
 
 Every task should be a small reviewed change with tests. Do not begin a broad rewrite or add low-value tools while these foundational guarantees are missing.
