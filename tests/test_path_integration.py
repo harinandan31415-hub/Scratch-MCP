@@ -370,5 +370,57 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                     )
 
 
+
+    def test_custom_extension_requires_host_trust_not_model_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project_path = Path(td) / "extension.sb3"
+            self._write_minimal_project(project_path)
+            url = "https://extensions.example.org/extension.js"
+
+            with patch.dict(
+                os.environ, {"SCRATCH_MCP_TRUSTED_EXTENSION_URLS": "[]"}
+            ):
+                with self.assertRaises(PermissionError):
+                    LEGACY._impl_extension_manage(
+                        str(project_path),
+                        "add",
+                        extension_id="custom",
+                        extension_url=url,
+                        allow_unsandboxed=True,
+                    )
+
+            with patch.dict(
+                os.environ,
+                {"SCRATCH_MCP_TRUSTED_EXTENSION_URLS": json.dumps([url])},
+            ):
+                result = LEGACY._impl_extension_manage(
+                    str(project_path),
+                    "add",
+                    extension_id="custom",
+                    extension_url=url,
+                    allow_unsandboxed=True,
+                )
+                self.assertIn("custom", result["extensions"])
+                self.assertEqual(result["extensionURLs"]["custom"], url)
+
+    def test_model_supplied_approval_does_not_extend_runtime_allowlist(self) -> None:
+        url = "https://extensions.example.org/extension.js"
+        untrusted = "https://untrusted.example.net/extension.js"
+        project = {"extensionURLs": {"custom": url}}
+
+        with patch.dict(
+            os.environ, {"SCRATCH_MCP_TRUSTED_EXTENSION_URLS": json.dumps([url])}
+        ):
+            allowed = LEGACY._trusted_extension_urls_for_project(
+                project, enable_remote=True
+            )
+            self.assertEqual(allowed, [url])
+            with self.assertRaises(PermissionError):
+                LEGACY._trusted_extension_urls_for_project(
+                    {"extensionURLs": {"custom": untrusted}},
+                    requested_urls=[untrusted],
+                    enable_remote=True,
+                )
+
 if __name__ == "__main__":
     unittest.main()

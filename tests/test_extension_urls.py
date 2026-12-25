@@ -57,5 +57,46 @@ class ExtensionURLTests(unittest.TestCase):
             validate_extension_url("https://example.org/" + ("x" * 9000))
 
 
+
+    def test_remote_extension_requires_exact_host_configured_trust(self) -> None:
+        import json
+        import os
+        from unittest.mock import patch
+
+        from scratch_mcp.security.urls import (
+            ExtensionTrustError,
+            configured_trusted_extension_urls,
+            require_trusted_extension_url,
+        )
+
+        url = "https://extensions.example.org/extension.js"
+        with patch.dict(os.environ, {"SCRATCH_MCP_TRUSTED_EXTENSION_URLS": "[]"}):
+            self.assertEqual(configured_trusted_extension_urls(), frozenset())
+            with self.assertRaises(ExtensionTrustError):
+                require_trusted_extension_url(url)
+
+        with patch.dict(
+            os.environ,
+            {"SCRATCH_MCP_TRUSTED_EXTENSION_URLS": json.dumps([url])},
+        ):
+            self.assertEqual(configured_trusted_extension_urls(), frozenset({url}))
+            self.assertEqual(require_trusted_extension_url(url), url)
+
+    def test_extension_trust_policy_fails_closed_on_invalid_configuration(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        from scratch_mcp.security.urls import (
+            ExtensionTrustError,
+            configured_trusted_extension_urls,
+        )
+
+        for raw in ("not-json", "{}", '["data:text/javascript,alert(1)"]', '[42]'):
+            with self.subTest(raw=raw), patch.dict(
+                os.environ, {"SCRATCH_MCP_TRUSTED_EXTENSION_URLS": raw}
+            ):
+                with self.assertRaises(ExtensionTrustError):
+                    configured_trusted_extension_urls()
+
 if __name__ == "__main__":
     unittest.main()
