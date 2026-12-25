@@ -2,7 +2,7 @@
 
 ## Test layers
 
-1. **Unit tests:** path policy (including filename-pattern traversal and symlink/junction directory enumeration), archive member validation, block serialization, symbol lookup, asset processing, compatibility rules, and transaction state.
+1. **Unit tests:** path policy (including filename-pattern traversal, symlink/junction directory enumeration, and checkpoint-entry containment), archive member validation, block serialization, symbol lookup, asset processing, compatibility rules, and transaction state.
 2. **Golden fixtures:** known-good SB3/PMP/sprite3 projects with expected project JSON, asset hashes, script summaries, and semantic diffs.
 3. **Round-trip tests:** load and save without edits; compare normalized project data and all asset bytes; unknown fields/members must survive.
 4. **Mutation tests:** one focused operation per test, plus multi-operation transactions and rollback.
@@ -27,7 +27,7 @@
 
 ## Release gates
 
-A change that modifies project serialization must pass round-trip tests. A change that edits blocks must pass graph validation and fixtures for affected opcode families. A change that touches extensions, network, paths, archives, or subprocesses must pass the security suite. Folder-scan tests must verify both that path-bearing patterns are rejected and that recursive enumeration never crosses symlink/junction boundaries. Runtime claims require matching real-engine verification.
+A change that modifies project serialization must pass round-trip tests. A change that edits blocks must pass graph validation and fixtures for affected opcode families. A change that touches extensions, network, paths, archives, or subprocesses must pass the security suite. Folder-scan tests must verify both that path-bearing patterns are rejected and that recursive enumeration never crosses symlink/junction boundaries. Checkpoint tests must verify symlink/reparse entries are not followed or exposed; subprocess tests must assert an authorized working directory. Runtime claims require matching real-engine verification.
 
 ## Failure policy
 
