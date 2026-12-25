@@ -55,6 +55,12 @@ class WindowsPathSecurityTests(unittest.TestCase):
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"Directory symlink creation is unavailable: {exc}")
 
+    def test_status_reports_native_windows_handle_backend(self) -> None:
+        self._native_component_opener()
+        status = paths.path_policy_status()
+        self.assertEqual(status["filesystem_io_backend"], "windows_handle_relative")
+        self.assertTrue(status["handle_relative_io_available"])
+
     def test_native_backend_opens_regular_file(self) -> None:
         self._native_component_opener()
         target = self.workspace / "project.sb3"
