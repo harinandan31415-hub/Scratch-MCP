@@ -160,10 +160,18 @@ IDs, drains stdout on a dedicated reader thread, redirects stderr to a bounded-
 read diagnostic file rather than an unread pipe, and terminates/kills the
 process during timeout recovery or shutdown. npm and goboscript subprocesses
 use argument arrays (never a shell), explicit timeouts, and closed file
-descriptors. npm package lifecycle scripts still execute during `npm ci`;
-only install-time lockfile generation uses `--ignore-scripts`. The install runs
-inside a private staging tree, but scripts retain the server's OS identity and
-are not sandboxed from other paths writable by that identity.
+descriptors. `npm ci` receives `--ignore-scripts` by default, so dependency
+package.json lifecycle hooks are not executed during installation. The server
+host may explicitly opt in by setting
+`SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS=1` before launching the server; this
+is read from the server process environment, not an MCP tool argument.
+`vm_setup_sidecar` reports the selected policy in its result. Lockfile
+generation always uses `--ignore-scripts`. With scripts disabled, packages
+that require an install-time build or download hook may remain incomplete.
+When the host opts in, lifecycle scripts run with the server's OS identity;
+staging and directory-handle publication do not sandbox them from other paths
+writable by that identity. Use an OS-restricted identity or sandbox where
+lifecycle scripts must be enabled.
 
 
 ## Extension URL and screenshot network policy
