@@ -4,11 +4,119 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import socket
 from urllib.parse import urlsplit
 
 
 class ExtensionURLError(ValueError):
     """An extension URL is invalid or violates the network policy."""
+
+
+class ExtensionNetworkError(ExtensionURLError):
+    """The resolved destination violates connection-time extension network policy."""
+
+
+def resolve_extension_host_addresses(
+    extension_urls: list[str] | tuple[str, ...] | set[str],
+    *,
+    resolver=socket.getaddrinfo,
+    max_answers: int = 32,
+) -> dict[str, str]:
+    """Resolve each trusted HTTP(S) hostname once and pin its first public IP.
+
+    Every DNS answer must be globally routable. A mixed public/private answer
+    set fails closed. The returned numeric addresses are dialled directly by
+    the screenshot sidecar; the original host remains the HTTP Host and TLS
+    certificate identity.
+    """
+    if not isinstance(extension_urls, (list, tuple, set, frozenset)) or len(extension_urls) > 100:
+        raise ExtensionNetworkError("A bounded list of trusted extension URLs is required.")
+
+    pinned: dict[str, str] = {}
+    for raw_url in extension_urls:
+        try:
+            validated = validate_extension_url(raw_url)
+            parsed = urlsplit(validated)
+            scheme = parsed.scheme.lower()
+            if scheme == "data":
+                continue
+            hostname = parsed.hostname
+            if scheme not in {"http", "https"} or not hostname:
+                raise ExtensionNetworkError("Only trusted HTTP(S) extension URLs can be resolved.")
+            try:
+                literal = ipaddress.ip_address(hostname)
+                normalized_host = str(literal)
+            except ValueError:
+                normalized_host = hostname.rstrip(".").encode("idna").decode("ascii").lower()
+                if (
+                    not normalized_host
+                    or normalized_host.endswith((".localhost", ".local", ".internal", ".test", ".invalid"))
+                ):
+                    raise ExtensionNetworkError("Local and special-use extension hosts are blocked.")
+                if all(label.isdigit() or label.startswith("0x") for label in normalized_host.split(".")):
+                    raise ExtensionNetworkError("Non-canonical numeric extension hosts are blocked.")
+                literal = None
+        except ExtensionURLError as exc:
+            if isinstance(exc, ExtensionNetworkError):
+                raise
+            raise ExtensionNetworkError(f"Invalid trusted extension URL: {exc}") from exc
+        except (ValueError, UnicodeError) as exc:
+            raise ExtensionNetworkError("Invalid trusted extension hostname.") from exc
+
+        if normalized_host in pinned:
+            continue
+        if literal is not None:
+            if not literal.is_global:
+                raise ExtensionNetworkError("Non-public extension IP addresses are blocked.")
+            pinned[normalized_host] = str(literal)
+            continue
+
+        port = parsed.port or (443 if scheme == "https" else 80)
+        try:
+            answers = resolver(normalized_host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ExtensionNetworkError(
+                f"DNS resolution failed for trusted extension host {normalized_host}."
+            ) from exc
+        if not answers or len(answers) > max_answers:
+            raise ExtensionNetworkError(
+                f"DNS returned an invalid number of addresses for trusted extension host {normalized_host}."
+            )
+
+        first_public_address: str | None = None
+        for answer in answers:
+            try:
+                family, socktype, _protocol, _canonname, sockaddr = answer
+                if family not in (socket.AF_INET, socket.AF_INET6) or socktype not in (0, socket.SOCK_STREAM):
+                    raise ExtensionNetworkError("Unsupported extension DNS address family.")
+                address_text = sockaddr[0]
+                if "%" in address_text:
+                    raise ExtensionNetworkError("Scoped IPv6 extension destinations are blocked.")
+                address = ipaddress.ip_address(address_text)
+                expected_family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+                if family != expected_family:
+                    raise ExtensionNetworkError("Extension DNS returned an inconsistent address family.")
+                if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+                    if not address.ipv4_mapped.is_global:
+                        raise ExtensionNetworkError("Extension DNS returned a non-public mapped address.")
+                if not address.is_global:
+                    raise ExtensionNetworkError(
+                        f"DNS for trusted extension host {normalized_host} returned a non-public IP."
+                    )
+                if first_public_address is None:
+                    first_public_address = str(address)
+            except (IndexError, TypeError, ValueError) as exc:
+                if isinstance(exc, ExtensionNetworkError):
+                    raise
+                raise ExtensionNetworkError("Malformed trusted extension DNS answer.") from exc
+
+        if first_public_address is None:
+            raise ExtensionNetworkError(
+                f"DNS for trusted extension host {normalized_host} returned no usable public IP."
+            )
+        pinned[normalized_host] = first_public_address
+
+    return pinned
 
 
 def validate_extension_url(value: str, *, allow_http: bool | None = None,

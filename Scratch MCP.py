@@ -472,6 +472,8 @@ try:
         resolve_configured_path as _resolve_configured_path,
     )
     from scratch_mcp.security.urls import (
+        ExtensionNetworkError as _ExtensionNetworkError,
+        resolve_extension_host_addresses as _resolve_extension_host_addresses,
         ExtensionTrustError as _ExtensionTrustError,
         configured_trusted_extension_urls as _configured_trusted_extension_urls,
         require_trusted_extension_url as _require_trusted_extension_url,
@@ -500,7 +502,9 @@ except ImportError as _security_exc:
     _directory_anchor_subprocess_cwd = None
     _path_policy_status = None
     _resolve_configured_path = None
+    _resolve_extension_host_addresses = None
     _validate_extension_url = None
+    _ExtensionNetworkError = PermissionError
     _ExtensionTrustError = PermissionError
     _configured_trusted_extension_urls = None
     _require_trusted_extension_url = None
@@ -3828,9 +3832,10 @@ function loadVM(engine) {
     const origLoad = instance.extensionManager.loadExtensionURL.bind(instance.extensionManager);
     instance.extensionManager.loadExtensionURL = async (url) => {
       if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
-        if (!allowRemoteExtensions && !allowedExtensionUrls.has(url)) {
-          throw new Error(`Blocked remote extension URL for safety: ${url}`);
-        }
+        throw new Error(
+          'Remote custom extensions are disabled in the persistent Node VM because it has no connection-pinned fetch transport. ' +
+          'Use vm_screenshot for host-trusted extensions with DNS-pinned browser requests.'
+        );
       }
       return origLoad(url);
     };
@@ -3871,6 +3876,96 @@ function snapshot(what) {
   if (what === 'variables') return { ...summary, variables: Object.fromEntries(targets.filter((t) => t.isOriginal).map((t) => [t.name, t.variables])) };
   if (what === 'lists') return { ...summary, lists: Object.fromEntries(targets.filter((t) => t.isOriginal).map((t) => [t.name, t.lists])) };
   return { ...summary, targets, threads };
+}
+
+function fetchPinnedExtensionResponse(parsed, pinnedAddress, requestHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const net = require('net');
+    const tls = require('tls');
+    const transport = parsed.protocol === 'https:' ? require('https') :
+      (parsed.protocol === 'http:' ? require('http') : null);
+    const originalHostname = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (!transport || net.isIP(pinnedAddress) === 0) {
+      reject(new Error('Invalid or unsupported pinned extension destination.'));
+      return;
+    }
+
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    const headers = {
+      Host: parsed.host,
+      Accept: typeof requestHeaders.accept === 'string' ? requestHeaders.accept : '*/*',
+      'Accept-Encoding': 'identity',
+      Connection: 'close'
+    };
+    for (const name of ['origin', 'referer', 'user-agent']) {
+      if (typeof requestHeaders[name] === 'string' && !/[\r\n]/.test(requestHeaders[name])) {
+        headers[name] = requestHeaders[name];
+      }
+    }
+
+    const options = {
+      protocol: parsed.protocol,
+      hostname: pinnedAddress,
+      port,
+      method: 'GET',
+      path: (parsed.pathname || '/') + parsed.search,
+      headers,
+      timeout: 15000
+    };
+    if (parsed.protocol === 'https:') {
+      options.servername = net.isIP(originalHostname) === 0 ? parsed.hostname : undefined;
+      options.rejectUnauthorized = true;
+      options.checkServerIdentity = (_hostname, certificate) =>
+        tls.checkServerIdentity(originalHostname, certificate);
+    }
+
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const request = transport.request(options, (response) => {
+      const statusCode = response.statusCode || 502;
+      if (statusCode >= 300 && statusCode < 400) {
+        response.resume();
+        fail(new Error('Extension redirects are blocked.'));
+        return;
+      }
+
+      const chunks = [];
+      let totalBytes = 0;
+      response.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 20 * 1024 * 1024) {
+          fail(new Error('Extension response exceeds the screenshot resource limit.'));
+          request.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('error', fail);
+      response.on('end', () => {
+        if (settled) return;
+        settled = true;
+        const body = Buffer.concat(chunks);
+        const responseHeaders = {};
+        const hopByHop = new Set([
+          'connection', 'keep-alive', 'transfer-encoding',
+          'proxy-authenticate', 'proxy-authorization', 'upgrade', 'trailer', 'content-length'
+        ]);
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (value === undefined || hopByHop.has(name.toLowerCase())) continue;
+          responseHeaders[name] = Array.isArray(value) ? value.join(', ') : String(value);
+        }
+        responseHeaders['content-length'] = String(body.length);
+        resolve({status: statusCode, headers: responseHeaders, body});
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error('Extension request timed out.')));
+    request.on('error', fail);
+    request.end();
+  });
 }
 
 async function handle(method, params = {}) {
@@ -3932,22 +4027,47 @@ async function handle(method, params = {}) {
       const scaffCode = fs.readFileSync(scaffPkg, 'utf8');
       const projectB64 = fs.readFileSync(params.path).toString('base64');
       const browser = await chromium.launch({ headless: true });
+      let context = null;
       try {
-        const page = await browser.newPage({ viewport: { width: 520, height: 420 } });
+        context = await browser.newContext({
+          viewport: { width: 520, height: 420 },
+          serviceWorkers: 'block'
+        });
+        const page = await context.newPage();
         const allowedExtensionUrls = new Set(
           (params.allowedExtensionUrls || []).map((value) => new URL(value).href)
         );
-        await page.route('**/*', (route) => {
-          const url = route.request().url();
-          if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('blob:')) return route.continue();
-          try {
-            if (allowedExtensionUrls.has(new URL(url).href)) return route.continue();
-          } catch (_) {
-            // Invalid or opaque request URLs remain blocked.
+        const allowedExtensionHosts = params.allowedExtensionHosts || {};
+        await context.route('**/*', async (route) => {
+          const request = route.request();
+          const url = request.url();
+          if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('blob:')) {
+            return route.continue();
           }
-          return route.abort();
+          try {
+            const parsed = new URL(url);
+            if (
+              request.method() !== 'GET' ||
+              !allowedExtensionUrls.has(parsed.href)
+            ) {
+              return route.abort();
+            }
+            const hostKey = parsed.hostname
+              .replace(/^\[|\]$/g, '')
+              .replace(/\.$/, '')
+              .toLowerCase();
+            const pinnedAddress = allowedExtensionHosts[hostKey];
+            if (!pinnedAddress) return route.abort();
+            const response = await fetchPinnedExtensionResponse(
+              parsed, pinnedAddress, request.headers()
+            );
+            return route.fulfill(response);
+          } catch (_) {
+            // Invalid URLs, redirects and network failures fail closed.
+            return route.abort();
+          }
         });
-        await page.setContent(`<!doctype html><html><body style="margin:0;background:#111"><div id="stage" style="width:480px;height:360px"></div><script>${scaffCode}</script></body></html>`);
+        await page.setContent('<!doctype html><html><body style="margin:0;background:#111"><div id="stage" style="width:480px;height:360px"></div><script>' + scaffCode + '</script></body></html>');
         await page.evaluate(async ({ b64, frames }) => {
           const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
           const scaffolding = new Scaffolding.Scaffolding();
@@ -3961,6 +4081,7 @@ async function handle(method, params = {}) {
         }, { b64: projectB64, frames: Number(params.frames || 5) });
         await page.locator('#stage').screenshot({ path: params.outputPath });
       } finally {
+        if (context) await context.close();
         await browser.close();
       }
       return { outputPath: params.outputPath };
@@ -9944,12 +10065,19 @@ def build_server() -> Any:
         allowed_urls = _trusted_extension_urls_for_project(
             project_data, enable_remote=allow_remote_extensions
         )
+        if allowed_urls and _resolve_extension_host_addresses is None:
+            raise RuntimeError(
+                "Connection-time extension DNS protection is unavailable; "
+                "refusing to load trusted remote extensions in the screenshot browser."
+            )
+        allowed_hosts = _resolve_extension_host_addresses(allowed_urls) if allowed_urls else {}
         return NODE_SIDECAR.call("screenshot", {
             "path": str(project_path),
             "outputPath": str(ensure_file_path(output_png)),
             "frames": frames,
             "allowRemoteExtensions": False,
             "allowedExtensionUrls": allowed_urls,
+            "allowedExtensionHosts": allowed_hosts,
         })
 
     @mcp.tool()

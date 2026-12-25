@@ -37,6 +37,10 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("request.method() !== 'GET'", source)
         self.assertIn("return route.abort()", source)
 
+    def test_persistent_node_vm_refuses_unpinned_remote_extensions(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertIn("no connection-pinned fetch transport", source)
+
 
 if __name__ == "__main__":
     unittest.main()
