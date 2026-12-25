@@ -5,6 +5,7 @@ import contextlib
 import os
 import pathlib
 import secrets
+import shutil
 import stat
 import tempfile
 import warnings
@@ -93,8 +94,9 @@ _DESCRIPTOR_RELATIVE_IO_AVAILABLE = (
     and hasattr(os, "O_DIRECTORY")
     and all(
         function in os.supports_dir_fd
-        for function in (os.open, os.mkdir, os.rename, os.unlink)
+        for function in (os.open, os.mkdir, os.rename, os.stat, os.unlink, os.rmdir)
     )
+    and os.scandir in os.supports_fd
 )
 
 
@@ -136,6 +138,40 @@ def _open_directory_fd(path: pathlib.Path, *, create: bool = False) -> int:
     except Exception:
         os.close(descriptor)
         raise
+
+
+class DirectoryAnchor:
+    """Retained parent-directory capability used for transaction staging cleanup."""
+
+    def __init__(
+        self,
+        path: pathlib.Path,
+        *,
+        descriptor: int | None = None,
+        handle=None,
+    ) -> None:
+        self.path = path
+        self.descriptor = descriptor
+        self.handle = handle
+        self.closed = False
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        if self.descriptor is not None:
+            os.close(self.descriptor)
+            self.descriptor = None
+        if self.handle is not None:
+            _windows_close_handle(self.handle)
+            self.handle = None
+        self.closed = True
+
+
+def _absolute_directory_path(directory: str | os.PathLike[str]) -> pathlib.Path:
+    root = pathlib.Path(directory).expanduser()
+    if not root.is_absolute():
+        root = pathlib.Path(os.path.abspath(root))
+    return root
 
 
 def _same_file_identity(opened: os.stat_result, current: os.stat_result) -> bool:
@@ -196,6 +232,21 @@ def _windows_api():
                 ("ReparseTag", wintypes.DWORD),
             ]
 
+        class FileDirectoryInformation(ctypes.Structure):
+            # The variable-length UTF-16 filename follows this 64-byte header.
+            _fields_ = [
+                ("NextEntryOffset", wintypes.ULONG),
+                ("FileIndex", wintypes.ULONG),
+                ("CreationTime", ctypes.c_longlong),
+                ("LastAccessTime", ctypes.c_longlong),
+                ("LastWriteTime", ctypes.c_longlong),
+                ("ChangeTime", ctypes.c_longlong),
+                ("EndOfFile", ctypes.c_longlong),
+                ("AllocationSize", ctypes.c_longlong),
+                ("FileAttributes", wintypes.ULONG),
+                ("FileNameLength", wintypes.ULONG),
+            ]
+
         kernel32.CreateFileW.argtypes = [
             wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
             ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
@@ -219,6 +270,13 @@ def _windows_api():
             wintypes.ULONG, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG,
         ]
         ntdll.NtCreateFile.restype = ctypes.c_long
+        ntdll.NtQueryDirectoryFile.argtypes = [
+            wintypes.HANDLE, wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.POINTER(IoStatusBlock), ctypes.c_void_p, wintypes.ULONG,
+            ctypes.c_int, wintypes.BOOLEAN, ctypes.POINTER(UnicodeString),
+            wintypes.BOOLEAN,
+        ]
+        ntdll.NtQueryDirectoryFile.restype = ctypes.c_long
         ntdll.NtSetInformationFile.argtypes = [
             wintypes.HANDLE,
             ctypes.POINTER(IoStatusBlock),
@@ -239,6 +297,7 @@ def _windows_api():
             "ObjectAttributes": ObjectAttributes,
             "IoStatusBlock": IoStatusBlock,
             "FileAttributeTagInfo": FileAttributeTagInfo,
+            "FileDirectoryInformation": FileDirectoryInformation,
         }
         return _WINDOWS_API_CACHE
     except (AttributeError, OSError, ImportError):
@@ -282,6 +341,21 @@ def _windows_verify_handle(
     if is_directory != directory:
         expected = "directory" if directory else "regular file"
         raise PathPolicyError(f"Expected a {expected}: {display_name}")
+
+
+def _windows_file_attributes(handle, display_name: str) -> int:
+    """Return attributes from the opened Windows handle, never from its pathname."""
+    api = _windows_api()
+    if api is None:
+        raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
+    ctypes = api["ctypes"]
+    wintypes = api["wintypes"]
+    info = api["FileAttributeTagInfo"]()
+    if not api["kernel32"].GetFileInformationByHandleEx(
+        wintypes.HANDLE(handle), 9, ctypes.byref(info), ctypes.sizeof(info)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return int(info.FileAttributes)
 
 
 def _windows_raise_ntstatus(status: int, display_name: str) -> None:
@@ -349,7 +423,10 @@ def _windows_open_relative_component(
     if directory:
         desired_access |= 0x00000020  # FILE_TRAVERSE
     if writable:
-        desired_access |= 0x00000002 | (0x00000004 if directory else 0x00010000)
+        desired_access |= 0x00000002  # FILE_WRITE_DATA / FILE_ADD_FILE
+        desired_access |= 0x00010000  # DELETE: required for handle-based removal
+        if directory:
+            desired_access |= 0x00000004  # FILE_ADD_SUBDIRECTORY
     create_options = 0x00200000 | 0x00000020  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
     file_attributes = 0x00000010 if directory else 0x00000080
     disposition = 0x00000001  # FILE_OPEN
@@ -534,7 +611,7 @@ def _windows_rename_handle(
 
 
 def _windows_mark_handle_for_delete(file_handle) -> None:
-    """Delete a created temporary file through its handle, never through its path."""
+    """Mark an already-opened file or directory entry for deletion by handle."""
     api = _windows_api()
     ctypes = api["ctypes"]
     wintypes = api["wintypes"]
@@ -550,6 +627,94 @@ def _windows_mark_handle_for_delete(file_handle) -> None:
         ctypes.sizeof(disposition),
     ):
         raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _windows_query_directory_entries(directory_handle) -> list[tuple[str, int]]:
+    """Enumerate one directory handle using NtQueryDirectoryFile (no path reopen)."""
+    api = _windows_api()
+    if api is None:
+        raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
+    ctypes = api["ctypes"]
+    wintypes = api["wintypes"]
+    buffer_size = 64 * 1024
+    entries: list[tuple[str, int]] = []
+    restart_scan = True
+
+    while True:
+        buffer = ctypes.create_string_buffer(buffer_size)
+        io_status = api["IoStatusBlock"]()
+        status = int(api["ntdll"].NtQueryDirectoryFile(
+            wintypes.HANDLE(directory_handle),
+            None,
+            None,
+            None,
+            ctypes.byref(io_status),
+            buffer,
+            buffer_size,
+            1,       # FileDirectoryInformation
+            False,   # ReturnSingleEntry
+            None,
+            restart_scan,
+        ))
+        restart_scan = False
+        unsigned_status = status & 0xFFFFFFFF
+        if unsigned_status == 0x80000006:  # STATUS_NO_MORE_FILES
+            break
+        _windows_raise_ntstatus(status, "transaction directory enumeration")
+
+        returned = min(int(io_status.Information), buffer_size)
+        if returned == 0:
+            break
+        offset = 0
+        header_size = ctypes.sizeof(api["FileDirectoryInformation"])
+        while offset + header_size <= returned:
+            header = api["FileDirectoryInformation"].from_buffer(buffer, offset)
+            next_offset = int(header.NextEntryOffset)
+            filename_length = int(header.FileNameLength)
+            filename_start = offset + header_size
+            filename_end = filename_start + filename_length
+            if (
+                filename_length % 2
+                or filename_end > returned
+                or (next_offset and (next_offset < header_size or offset + next_offset > returned))
+            ):
+                raise OSError("Invalid FILE_DIRECTORY_INFORMATION returned by Windows.")
+            filename = ctypes.string_at(
+                ctypes.addressof(buffer) + filename_start, filename_length
+            ).decode("utf-16-le", "strict")
+            entries.append((filename, int(header.FileAttributes)))
+            if next_offset == 0:
+                break
+            offset += next_offset
+
+    return entries
+
+
+def _windows_remove_tree_contents(directory_handle) -> None:
+    """Remove one directory's entries relative to its retained native handle."""
+    for name, enumerated_attributes in _windows_query_directory_entries(directory_handle):
+        if name in (".", ".."):
+            continue
+        is_directory = bool(enumerated_attributes & 0x00000010)
+        child_handle = _windows_open_relative_component(
+            directory_handle,
+            name,
+            directory=is_directory,
+            writable=True,
+            allow_reparse=True,
+        )
+        try:
+            attributes = _windows_file_attributes(child_handle, name)
+            if attributes & 0x00000400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                # Delete the reparse entry itself. Never recurse through it.
+                _windows_mark_handle_for_delete(child_handle)
+            elif attributes & 0x00000010:  # FILE_ATTRIBUTE_DIRECTORY
+                _windows_remove_tree_contents(child_handle)
+                _windows_mark_handle_for_delete(child_handle)
+            else:
+                _windows_mark_handle_for_delete(child_handle)
+        finally:
+            _windows_close_handle(child_handle)
 
 
 def _windows_handle_to_stream(handle, mode: str):
@@ -869,6 +1034,134 @@ def _validate_child_filename(filename: str | os.PathLike[str]) -> str:
     if os.name == "nt":
         _windows_validate_component(name)
     return name
+
+
+def open_directory_anchor(
+    directory: str | os.PathLike[str],
+    *,
+    writable: bool = True,
+) -> DirectoryAnchor:
+    """Open a directory once and retain a no-follow, handle-relative anchor."""
+    root = _absolute_directory_path(directory)
+    if descriptor_relative_io_available():
+        return DirectoryAnchor(root, descriptor=_open_directory_fd(root))
+    if os.name == "nt" and native_windows_handle_io_available():
+        return DirectoryAnchor(
+            root, handle=_windows_open_directory_handle(root, writable=writable)
+        )
+    raise PathPolicyError(
+        "Safe directory anchoring requires POSIX descriptor-relative or native Windows handle-relative I/O."
+    )
+
+
+def create_temporary_directory_in_directory(
+    directory: str | os.PathLike[str],
+    *,
+    prefix: str = ".scratch-mcp-edit-",
+) -> tuple[str, DirectoryAnchor]:
+    """Exclusively create a temporary child and retain its original parent anchor."""
+    anchor = open_directory_anchor(directory, writable=True)
+    try:
+        for _ in range(16):
+            name = _validate_child_filename(f"{prefix}{secrets.token_hex(16)}")
+            if anchor.descriptor is not None:
+                try:
+                    os.mkdir(name, 0o700, dir_fd=anchor.descriptor)
+                except FileExistsError:
+                    continue
+            elif anchor.handle is not None:
+                try:
+                    child_handle = _windows_open_relative_component(
+                        anchor.handle, name, directory=True, create=True, writable=True
+                    )
+                except FileExistsError:
+                    continue
+                else:
+                    _windows_close_handle(child_handle)
+            else:
+                raise PathPolicyError("Directory anchor is closed or unsupported.")
+            return str(anchor.path / name), anchor
+        raise FileExistsError("Could not allocate a unique transaction directory name.")
+    except Exception:
+        anchor.close()
+        raise
+
+
+def remove_tree_in_directory(
+    directory: str | os.PathLike[str],
+    dirname: str | os.PathLike[str],
+    *,
+    anchor: DirectoryAnchor | None = None,
+    missing_ok: bool = True,
+) -> bool:
+    """Recursively remove one child using a retained parent directory capability.
+
+    POSIX delegates to CPython's fd-relative rmtree implementation, but only
+    when shutil.rmtree.avoids_symlink_attacks is true. Windows enumerates and
+    deletes each entry through retained native handles opened with
+    FILE_OPEN_REPARSE_POINT; directory reparse points are deleted as entries,
+    never traversed. Platforms without either safe backend fail closed.
+
+    When an anchor is supplied by a transaction, it remains open after an
+    error so cleanup can be retried. A successful or already-missing cleanup
+    closes that anchor.
+    """
+    name = _validate_child_filename(dirname)
+    root = _absolute_directory_path(directory)
+    owns_anchor = anchor is None
+    active_anchor = anchor if anchor is not None else open_directory_anchor(root, writable=True)
+
+    expected = os.path.normcase(os.path.abspath(os.fspath(root)))
+    anchored = os.path.normcase(os.path.abspath(os.fspath(active_anchor.path)))
+    if active_anchor.closed or expected != anchored:
+        if owns_anchor:
+            active_anchor.close()
+        raise PathPolicyError("The retained cleanup anchor does not match the transaction parent.")
+
+    try:
+        if active_anchor.descriptor is not None:
+            if not getattr(shutil.rmtree, "avoids_symlink_attacks", False):
+                raise PathPolicyError(
+                    "POSIX recursive cleanup requires shutil.rmtree's fd-based symlink-attack protection."
+                )
+            try:
+                shutil.rmtree(name, dir_fd=active_anchor.descriptor)
+            except FileNotFoundError:
+                if not missing_ok:
+                    raise
+                active_anchor.close()
+                return False
+            active_anchor.close()
+            return True
+
+        if active_anchor.handle is not None and os.name == "nt":
+            root_handle = None
+            try:
+                root_handle = _windows_open_relative_component(
+                    active_anchor.handle,
+                    name,
+                    directory=True,
+                    writable=True,
+                    allow_reparse=False,
+                )
+            except FileNotFoundError:
+                if not missing_ok:
+                    raise
+                active_anchor.close()
+                return False
+            try:
+                _windows_remove_tree_contents(root_handle)
+                _windows_mark_handle_for_delete(root_handle)
+            finally:
+                _windows_close_handle(root_handle)
+            active_anchor.close()
+            return True
+
+        raise PathPolicyError("No safe recursive cleanup backend is available.")
+    except Exception:
+        if owns_anchor:
+            active_anchor.close()
+        raise
 
 
 @contextlib.contextmanager

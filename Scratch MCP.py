@@ -459,6 +459,8 @@ try:
         PathPolicyError as _PathPolicyError,
         atomic_output_file as _atomic_output_file,
         atomic_output_file_in_directory as _atomic_output_file_in_directory,
+        create_temporary_directory_in_directory as _create_temporary_directory_in_directory,
+        remove_tree_in_directory as _remove_tree_in_directory,
         unlink_file_in_directory as _unlink_file_in_directory,
         exclusive_output_file as _exclusive_output_file,
         open_authorized_file as _open_authorized_file,
@@ -483,6 +485,8 @@ except ImportError as _security_exc:
     _PathPolicyError = PermissionError
     _atomic_output_file = None
     _atomic_output_file_in_directory = None
+    _create_temporary_directory_in_directory = None
+    _remove_tree_in_directory = None
     _unlink_file_in_directory = None
     _exclusive_output_file = None
     _open_authorized_file = None
@@ -8540,18 +8544,43 @@ def _impl_project_test_plan(path: str, max_scripts: int = 100) -> dict[str, Any]
 
 
 def _edit_cleanup(session: dict[str, Any]) -> None:
-    try:
-        shutil.rmtree(session.get("work_dir", ""), ignore_errors=True)
-    except Exception:
-        pass
+    raw_work_dir = session.get("work_dir")
+    if not raw_work_dir:
+        return
+    if _remove_tree_in_directory is None:
+        raise RuntimeError(
+            "Safe recursive transaction cleanup is unavailable; refusing pathname-based deletion."
+        )
+    work_dir = pathlib.Path(raw_work_dir)
+    _remove_tree_in_directory(
+        work_dir.parent,
+        work_dir.name,
+        anchor=session.get("work_dir_anchor"),
+        missing_ok=True,
+    )
 
 
 def _edit_prune_expired() -> None:
     now = time.time()
     with _EDIT_SESSIONS_LOCK:
-        expired = [k for k, v in _EDIT_SESSIONS.items() if now - v.get("updated", now) > _EDIT_SESSION_TTL_SECONDS]
+        expired = [
+            key for key, session in _EDIT_SESSIONS.items()
+            if now - session.get("updated", now) > _EDIT_SESSION_TTL_SECONDS
+        ]
         for key in expired:
-            _edit_cleanup(_EDIT_SESSIONS.pop(key))
+            session = _EDIT_SESSIONS.get(key)
+            if session is None:
+                continue
+            try:
+                _edit_cleanup(session)
+            except Exception as exc:
+                session["cleanup_error"] = str(exc)
+                LOG.warning(
+                    "Expired transaction %s could not be cleaned; retaining it for retry: %s",
+                    key, exc, exc_info=True,
+                )
+                continue
+            _EDIT_SESSIONS.pop(key, None)
 
 
 def _edit_get(transaction_id: str) -> dict[str, Any]:
@@ -8560,6 +8589,10 @@ def _edit_get(transaction_id: str) -> dict[str, Any]:
         session = _EDIT_SESSIONS.get(transaction_id)
         if session is None:
             raise ValueError("Unknown or expired transaction_id. Start with project_edit(action='begin').")
+        if session.get("cleanup_error") or session.get("finalized"):
+            raise RuntimeError(
+                "This transaction is finalized or expired and its staging cleanup is still pending; cleanup will be retried during subsequent requests."
+            )
         session["updated"] = time.time()
         return session
 
@@ -8669,7 +8702,13 @@ def _impl_project_edit_impl(
             raise FileNotFoundError(source)
         # Stage beside the authorized source project so strict workspace mode
         # also authorizes every intermediate read/write in this transaction.
-        work_dir = tempfile.mkdtemp(prefix=".scratch-mcp-edit-", dir=str(source.parent))
+        if _create_temporary_directory_in_directory is None:
+            raise RuntimeError(
+                "Safe transaction staging requires a POSIX descriptor-relative or native Windows directory-creation backend."
+            )
+        work_dir, work_dir_anchor = _create_temporary_directory_in_directory(
+            source.parent, prefix=".scratch-mcp-edit-"
+        )
         try:
             staged = pathlib.Path(work_dir) / source.name
             if _exclusive_output_file is not None:
@@ -8689,7 +8728,8 @@ def _impl_project_edit_impl(
             txid = transaction_id or gen_id(12)
             session = {
                 "transaction_id": txid, "original_path": str(source.resolve()), "staged_path": str(staged),
-                "work_dir": work_dir, "base_fingerprint": base_fingerprint,
+                "work_dir": work_dir, "work_dir_anchor": work_dir_anchor,
+                "base_fingerprint": base_fingerprint,
                 "created": time.time(), "updated": time.time(), "applied": [], "lock": threading.RLock(),
             }
             with _EDIT_SESSIONS_LOCK:
@@ -8697,9 +8737,28 @@ def _impl_project_edit_impl(
                     raise ValueError(f"transaction_id '{txid}' already exists.")
                 _EDIT_SESSIONS[txid] = session
             return {"transaction_id": txid, "status": "open", "base_fingerprint": base_fingerprint, "project": source.name, "counts": idx["counts"], "archive_bytes": archive["file_size"]}
-        except Exception:
+        except Exception as exc:
             # Covers copy, fingerprint, index, and duplicate-ID failures.
-            _edit_cleanup({"work_dir": work_dir})
+            try:
+                _edit_cleanup({
+                    "work_dir": work_dir,
+                    "work_dir_anchor": work_dir_anchor,
+                })
+            except Exception as cleanup_error:
+                # Initialization itself failed; no session exists to retry later.
+                # Report the cleanup failure without hiding the original exception.
+                try:
+                    work_dir_anchor.close()
+                except Exception:
+                    pass
+                if hasattr(exc, "add_note"):
+                    exc.add_note(
+                        f"Transaction staging cleanup also failed: {cleanup_error}"
+                    )
+                LOG.error(
+                    "Transaction initialization failed and staging cleanup was incomplete: %s",
+                    cleanup_error, exc_info=True,
+                )
             raise
 
     if not transaction_id:
@@ -8780,10 +8839,22 @@ def _impl_project_edit_impl(
             if current != session["base_fingerprint"]:
                 raise RuntimeError("Original project changed after edit_begin; commit refused to prevent overwriting newer work. Roll back and restart from the latest file.")
             saved = ProjectStore.save_atomic(original_path, data, assets, create_backup=True)
-        _edit_cleanup(session)
-        with _EDIT_SESSIONS_LOCK:
-            _EDIT_SESSIONS.pop(transaction_id, None)
-        return {"transaction_id": transaction_id, "status": "committed", "validation": {"ok": validation["ok"], "warnings": validation["warnings"][:20]}, "test_result": test_result, "saved": saved}
+        cleanup_result = {"ok": True}
+        try:
+            _edit_cleanup(session)
+        except Exception as cleanup_error:
+            cleanup_result = {"ok": False, "error": str(cleanup_error)}
+            session["cleanup_error"] = str(cleanup_error)
+            session["finalized"] = "committed"
+            session["updated"] = 0
+            LOG.warning(
+                "Transaction %s committed, but staging cleanup is pending: %s",
+                transaction_id, cleanup_error, exc_info=True,
+            )
+        else:
+            with _EDIT_SESSIONS_LOCK:
+                _EDIT_SESSIONS.pop(transaction_id, None)
+        return {"transaction_id": transaction_id, "status": "committed", "validation": {"ok": validation["ok"], "warnings": validation["warnings"][:20]}, "test_result": test_result, "saved": saved, "cleanup": cleanup_result}
     if action == "rollback":
         _edit_cleanup(session)
         with _EDIT_SESSIONS_LOCK:
