@@ -4965,28 +4965,25 @@ def _discard_runtime_session(
     owner_scope: str,
     project_path: Optional[str],
 ) -> None:
-    """Close and remove one session; safe to call repeatedly."""
+    """Close and remove one session; safe to call repeatedly, including after project deletion."""
     owner = _normalize_transaction_owner_scope(owner_scope)
-    canonical_path = _canonical_runtime_project_path(project_path)
+    canonical_path = (
+        None if project_path is None
+        else os.path.normcase(str(pathlib.Path(project_path).resolve()))
+    )
     key = (owner, canonical_path)
     with _RUNTIME_SESSIONS_LOCK:
         session = _RUNTIME_SESSIONS.get(key)
         if session is None or not session.lock.acquire(blocking=False):
             return
-        try:
-            if _RUNTIME_SESSIONS.get(key) is not session:
-                return
-            _RUNTIME_SESSIONS.pop(key, None)
-            if _ACTIVE_RUNTIME_PROJECTS.get(owner) == canonical_path:
-                _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
-            if canonical_path is None and not any(
-                existing_owner == owner
-                for existing_owner, _ in _RUNTIME_SESSIONS
-            ):
-                _RUNTIME_DIRS_BY_OWNER.pop(owner, None)
-        finally:
-            # Keep the lock through close so no request can use a half-closed sidecar.
-            pass
+        _RUNTIME_SESSIONS.pop(key, None)
+        if _ACTIVE_RUNTIME_PROJECTS.get(owner) == canonical_path:
+            _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+        if canonical_path is None and not any(
+            existing_owner == owner
+            for existing_owner, _ in _RUNTIME_SESSIONS
+        ):
+            _RUNTIME_DIRS_BY_OWNER.pop(owner, None)
     try:
         _close_runtime_sessions([session])
     finally:
