@@ -187,6 +187,7 @@ jobs:
               "src/scratch_mcp/security/paths.py",
               "src/scratch_mcp/security/archives.py",
               "src/scratch_mcp/security/urls.py",
+              "src/scratch_mcp/security/process.py",
               "tests/test_windows_path_security.py",
               "tests/test_path_policy.py"
             ];
@@ -213,7 +214,7 @@ jobs:
           python-version: "3.11"
 
       - name: Compile Windows path implementation and tests
-        run: python -m py_compile src/scratch_mcp/security/paths.py tests/test_windows_path_security.py
+        run: python -m py_compile src/scratch_mcp/security/paths.py src/scratch_mcp/security/process.py tests/test_windows_path_security.py
 
       - name: Run native Windows filesystem tests
         run: python -m unittest discover -s tests -p "test_windows_path_security.py" -v
