@@ -5032,10 +5032,13 @@ def _runtime_session_context(
         session = _get_active_runtime_session(owner)
     else:
         session = _get_runtime_session(owner, project_path)
-    if activate:
-        _activate_runtime_session(session)
     with _bind_runtime_session(session):
         yield session
+        if activate:
+            # Publish the active project only after the VM load/setup body
+            # completes successfully. A failed load leaves the previous
+            # active session untouched.
+            _activate_runtime_session(session)
 
 
 @contextlib.contextmanager
