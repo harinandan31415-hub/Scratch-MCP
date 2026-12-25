@@ -42,7 +42,7 @@ class SidecarSetupTests(unittest.TestCase):
             def fake_run(command, **kwargs):
                 commands.append(list(command))
                 if "--package-lock-only" in command:
-                    (runtime / "package-lock.json").write_text(
+                    (Path(kwargs["cwd"]) / "package-lock.json").write_text(
                         json.dumps({"lockfileVersion": 3, "packages": {}}),
                         encoding="utf-8",
                     )
@@ -359,7 +359,7 @@ class SidecarSetupTests(unittest.TestCase):
             def fake_run(command, **kwargs):
                 commands.append((list(command), dict(kwargs)))
                 if "--package-lock-only" in command:
-                    (runtime / "package-lock.json").write_text(
+                    (Path(kwargs["cwd"]) / "package-lock.json").write_text(
                         json.dumps({"lockfileVersion": 3, "packages": {}}),
                         encoding="utf-8",
                     )

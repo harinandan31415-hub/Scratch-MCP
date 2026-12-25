@@ -504,5 +504,41 @@ class WindowsPathSecurityTests(unittest.TestCase):
         )
 
 
+    def test_anchored_staging_directory_create_and_file_read_are_handle_relative(self) -> None:
+        self._native_component_opener()
+        parent_anchor = paths.open_directory_anchor(self.workspace, writable=True)
+        staging_name, staging_anchor = paths.create_temporary_directory_anchor(
+            parent_anchor, prefix=".npm-stage-"
+        )
+        staging_path = self.workspace / staging_name
+        try:
+            self.assertTrue(staging_path.is_dir())
+            with paths.atomic_output_file_in_directory(
+                staging_anchor, "package-lock.json"
+            ) as stream:
+                stream.write(b'{"lockfileVersion":3,"packages":{}}')
+            with paths.open_file_in_directory(
+                staging_anchor, "package-lock.json"
+            ) as stream:
+                self.assertEqual(
+                    stream.read(), b'{"lockfileVersion":3,"packages":{}}'
+                )
+            moved = self.outside / "moved-npm-stage"
+            try:
+                staging_path.rename(moved)
+                moved_succeeded = True
+            except OSError:
+                moved_succeeded = False
+            self.assertFalse(
+                moved_succeeded,
+                "The staging directory handle must deny delete-sharing while used by npm.",
+            )
+        finally:
+            staging_anchor.close()
+            paths.remove_tree_in_directory(
+                self.workspace, staging_name, anchor=parent_anchor
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

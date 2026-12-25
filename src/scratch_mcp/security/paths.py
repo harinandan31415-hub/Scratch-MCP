@@ -1105,6 +1105,139 @@ def open_directory_anchor(
 
 
 
+
+def create_temporary_directory_anchor(
+    parent_anchor: DirectoryAnchor,
+    *,
+    prefix: str = ".scratch-mcp-stage-",
+) -> tuple[str, DirectoryAnchor]:
+    """Create a private child relative to a live directory anchor and return its own anchor."""
+    if not isinstance(parent_anchor, DirectoryAnchor) or parent_anchor.closed:
+        raise PathPolicyError("A live parent directory anchor is required.")
+    if not isinstance(prefix, str) or not prefix or any(
+        char in prefix for char in (chr(0), "/", chr(92), ":")
+    ):
+        raise PathPolicyError("Temporary directory prefix must be a filename prefix.")
+    if parent_anchor.descriptor is not None:
+        flags = (
+            os.O_RDONLY
+            | os.O_DIRECTORY
+            | os.O_NOFOLLOW
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        for _ in range(16):
+            name = _validate_child_filename(f"{prefix}{secrets.token_hex(16)}")
+            try:
+                os.mkdir(name, 0o700, dir_fd=parent_anchor.descriptor)
+            except FileExistsError:
+                continue
+            child_fd = -1
+            try:
+                child_fd = os.open(name, flags, dir_fd=parent_anchor.descriptor)
+                metadata = os.fstat(child_fd)
+                if not stat.S_ISDIR(metadata.st_mode):
+                    raise PathPolicyError("The newly created staging entry is not a directory.")
+                return name, DirectoryAnchor(
+                    parent_anchor.path / name,
+                    descriptor=child_fd,
+                )
+            except Exception:
+                if child_fd >= 0:
+                    os.close(child_fd)
+                try:
+                    os.rmdir(name, dir_fd=parent_anchor.descriptor)
+                except OSError:
+                    pass
+                raise
+        raise FileExistsError("Could not allocate a unique anchored staging directory.")
+
+    if os.name == "nt" and parent_anchor.handle is not None:
+        for _ in range(16):
+            name = _validate_child_filename(f"{prefix}{secrets.token_hex(16)}")
+            try:
+                child_handle = _windows_open_relative_component(
+                    parent_anchor.handle,
+                    name,
+                    directory=True,
+                    create=True,
+                    writable=True,
+                )
+            except FileExistsError:
+                continue
+            return name, DirectoryAnchor(parent_anchor.path / name, handle=child_handle)
+        raise FileExistsError("Could not allocate a unique anchored staging directory.")
+
+    raise PathPolicyError(
+        "Anchored staging creation requires POSIX descriptor-relative or native Windows handle-relative I/O."
+    )
+
+
+@contextlib.contextmanager
+def open_file_in_directory(
+    directory_anchor: DirectoryAnchor,
+    filename: str | os.PathLike[str],
+):
+    """Open one regular file relative to a live directory anchor without following links."""
+    name = _validate_child_filename(filename)
+    if not isinstance(directory_anchor, DirectoryAnchor) or directory_anchor.closed:
+        raise PathPolicyError("A live directory anchor is required for relative file input.")
+
+    if directory_anchor.descriptor is not None:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        file_fd = os.open(name, flags, dir_fd=directory_anchor.descriptor)
+        try:
+            metadata = os.fstat(file_fd)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise PathPolicyError(f"Expected a regular file: {directory_anchor.path / name}")
+            stream = os.fdopen(file_fd, "rb")
+            file_fd = -1
+            with stream:
+                yield stream
+        finally:
+            if file_fd >= 0:
+                os.close(file_fd)
+        return
+
+    if os.name == "nt" and directory_anchor.handle is not None:
+        file_handle = _windows_open_relative_component(
+            directory_anchor.handle,
+            name,
+            directory=False,
+            writable=False,
+            allow_reparse=False,
+        )
+        stream = None
+        try:
+            stream = _windows_handle_to_stream(file_handle, "rb")
+            file_handle = None
+            with stream:
+                yield stream
+        finally:
+            if stream is not None:
+                stream.close()
+            if file_handle is not None:
+                _windows_close_handle(file_handle)
+        return
+
+    if _mode() == "strict":
+        raise PathPolicyError(
+            "Strict mode requires descriptor-relative or native Windows relative file input."
+        )
+    # Compatibility-only fallback for platforms without a native anchored backend.
+    path = directory_anchor.path / name
+    file_fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        metadata = os.fstat(file_fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise PathPolicyError(f"Expected a regular file: {path}")
+        with os.fdopen(file_fd, "rb") as stream:
+            file_fd = -1
+            yield stream
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+
+
 def directory_anchor_subprocess_cwd(
     anchor: DirectoryAnchor,
 ) -> tuple[str, tuple[int, ...]]:
