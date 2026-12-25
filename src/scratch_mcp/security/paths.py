@@ -219,6 +219,14 @@ def _windows_api():
             wintypes.ULONG, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG,
         ]
         ntdll.NtCreateFile.restype = ctypes.c_long
+        ntdll.NtSetInformationFile.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(IoStatusBlock),
+            ctypes.c_void_p,
+            wintypes.ULONG,
+            ctypes.c_int,
+        ]
+        ntdll.NtSetInformationFile.restype = ctypes.c_long
         ntdll.RtlNtStatusToDosError.argtypes = [ctypes.c_long]
         ntdll.RtlNtStatusToDosError.restype = wintypes.ULONG
 
@@ -474,42 +482,44 @@ def _windows_rename_handle(
     *,
     replace_if_exists: bool,
 ) -> None:
-    """Atomically rename an open file to a name relative to its parent handle."""
+    """Rename relative to an open parent using NtSetInformationFile."""
     _windows_validate_component(destination_name)
     api = _windows_api()
     ctypes = api["ctypes"]
     wintypes = api["wintypes"]
 
-    class FileRenameInfo(ctypes.Structure):
+    class FileRenameInformation(ctypes.Structure):
         _fields_ = [
-            ("Flags", wintypes.DWORD),  # first union: ReplaceIfExists / Flags
-            ("ReplaceIfExists", wintypes.BOOLEAN),
+            ("Flags", wintypes.ULONG),  # ReplaceIfExists for class 10
             ("RootDirectory", wintypes.HANDLE),
-            ("FileNameLength", wintypes.DWORD),
+            ("FileNameLength", wintypes.ULONG),
             ("FileName", ctypes.c_wchar * 1),
         ]
 
     encoded_name = destination_name.encode("utf-16-le")
-    name_offset = FileRenameInfo.FileName.offset
-    buffer = ctypes.create_string_buffer(name_offset + len(encoded_name) + 2)
-    info = ctypes.cast(buffer, ctypes.POINTER(FileRenameInfo)).contents
-    replace_flag = 1 if replace_if_exists else 0
-    info.Flags = replace_flag
-    info.ReplaceIfExists = replace_flag
+    name_offset = FileRenameInformation.FileName.offset
+    buffer = ctypes.create_string_buffer(name_offset + len(encoded_name))
+    info = ctypes.cast(buffer, ctypes.POINTER(FileRenameInformation)).contents
+    info.Flags = 1 if replace_if_exists else 0
     info.RootDirectory = wintypes.HANDLE(parent_handle)
     info.FileNameLength = len(encoded_name)
-    ctypes.memmove(
-        ctypes.addressof(buffer) + name_offset,
-        encoded_name + b"\\x00\\x00",
-        len(encoded_name) + 2,
-    )
-    if not api["kernel32"].SetFileInformationByHandle(
+    if encoded_name:
+        ctypes.memmove(
+            ctypes.addressof(buffer) + name_offset,
+            encoded_name,
+            len(encoded_name),
+        )
+
+    io_status = api["IoStatusBlock"]()
+    status = api["ntdll"].NtSetInformationFile(
         wintypes.HANDLE(file_handle),
-        3,  # FileRenameInfo
+        ctypes.byref(io_status),
         buffer,
         len(buffer),
-    ):
-        raise ctypes.WinError(ctypes.get_last_error())
+        10,  # FileRenameInformation
+    )
+    _windows_raise_ntstatus(int(status), destination_name)
+    _windows_raise_ntstatus(int(io_status.Status or 0), destination_name)
 
 
 def _windows_mark_handle_for_delete(file_handle) -> None:
