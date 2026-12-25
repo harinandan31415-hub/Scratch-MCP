@@ -177,6 +177,8 @@ jobs:
               "src/scratch_mcp/__init__.py",
               "src/scratch_mcp/security/__init__.py",
               "src/scratch_mcp/security/paths.py",
+              "src/scratch_mcp/security/archives.py",
+              "src/scratch_mcp/security/urls.py",
               "tests/test_windows_path_security.py"
             ];
             for (const file of files) {
