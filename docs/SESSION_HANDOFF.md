@@ -10,7 +10,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next.
+- Current working branch: v5-next at 362645344d0ded86e98ff34df8e933232ae274537190041f669bb4b763584120.
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
@@ -18,6 +18,7 @@ The modular Python package is canonical. The historic single-file implementation
 - Strict-workspace transaction staging and initialization cleanup are covered by regression tests and passed on commit ce2433c.
 - Runtime sidecar child paths are containment-checked beneath the runtime root; commit 28730e0 passed Actions runs 51730670766 (push) and 51730677780 (PR synchronize), with 88 tests and the full v4/bundle gates passing.
 - Custom extension registration and runtime loading require exact host-owned URL trust configured outside model/tool arguments; commit f860313 passed Actions runs 51731144782 (push) and 51731150865 (PR synchronize), with 92 tests and the full v4/bundle gates passing.
+- Commit 362645 restored the original vm_load and vm_screenshot descriptions after the frozen v4 source-contract test detected metadata drift; current-head Actions runs 51731493572 (push) and 51731501313 (PR synchronize) passed with 92 tests and all v4/bundle gates.
 - The v5 reliability sprint added same-project commit serialization across fingerprint verification and atomic persistence, plus collision-resistant, byte-verified automatic and manual backups. GitHub Actions runs 51620352226 (push) and 51620361234 (PR synchronize) passed on implementation commit 8c97367.
 - The existing v5 CI run at 37a2fa00439a73ce46ff3c9131d29f903c946d51 succeeded.
 

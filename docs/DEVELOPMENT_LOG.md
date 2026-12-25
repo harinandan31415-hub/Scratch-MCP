@@ -46,3 +46,9 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - VM loading and screenshots only pass URLs that are both present in the project and exact matches in the host trust policy. The sidecar never receives allowRemoteExtensions=true. allowed_extension_urls can narrow trusted project URLs but cannot add trust.
 - Fix commit f860313 passed push run 51731144782 and PR-synchronize run 51731150865: 92 tests, v4 CLI/contract checks, legacy self-test, deterministic bundle build, and generated bundle self-test all passed.
 - Remaining network risks: DNS rebinding and redirects during real extension fetch still need connection-time enforcement.
+
+## 2026-12-25 — Preserve frozen v4 tool descriptions
+
+- A description-only edit to vm_load and vm_screenshot changed the frozen v4 tool-contract metadata and was caught by test_v4_source_contracts_match_frozen_baseline on commit 92914c6.
+- Restored both original tool descriptions; security behavior remains enforced in the service implementation and documented in SECURITY_MODEL.md.
+- Corrected commit 362645 passed push run 51731493572 and PR-synchronize run 51731501313. The v4 contract test, 92 unit tests, legacy self-test, deterministic bundle build, and generated bundle self-test all passed.
