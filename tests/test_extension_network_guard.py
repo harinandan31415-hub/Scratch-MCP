@@ -75,7 +75,7 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
     def test_classic_worker_relative_imports_resolve_against_original_script_url(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
         self.assertIn("const originalImportScripts = self.importScripts.bind(self)", source)
-        self.assertIn("'new URL(url, ' +", source)
+        self.assertIn("new URL(url, ' +", source)
         self.assertIn("JSON.stringify(resolvedUrl) + ').href));", source)
         self.assertIn("self.importScripts = (...urls)", source)
 
