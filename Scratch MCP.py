@@ -7896,19 +7896,15 @@ def _impl_project_notes(
     st = project.stat()
     signature = {"size_bytes": int(st.st_size), "modified_ns": int(st.st_mtime_ns)}
     with _PROJECT_NOTES_LOCK:
-        try:
-            with _authorized_input_stream(notes_path) as notes_stream:
-                store = json.loads(notes_stream.read().decode("utf-8"))
-        except FileNotFoundError:
+        if notes_path.exists():
+            try:
+                store = json.loads(notes_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Project notes file is invalid or unreadable: {notes_path}") from exc
+            if not isinstance(store, dict) or not isinstance(store.get("notes", {}), dict):
+                raise ValueError("Project notes file does not match the expected schema.")
+        else:
             store = {"schema": _PROJECT_NOTES_SCHEMA, "project": project.name, "source_signature": signature, "notes": {}}
-        except PermissionError:
-            # Preserve authorization failures instead of disguising a denied path
-            # as an invalid notes document.
-            raise
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Project notes file is invalid or unreadable: {notes_path}") from exc
-        if not isinstance(store, dict) or not isinstance(store.get("notes", {}), dict):
-            raise ValueError("Project notes file does not match the expected schema.")
         notes = store.setdefault("notes", {})
         stale = store.get("source_signature") != signature
 
@@ -7920,8 +7916,19 @@ def _impl_project_notes(
             blob = json.dumps(store, ensure_ascii=False, indent=2).encode("utf-8")
             if len(blob) > 2_000_000:
                 raise ValueError("Project notes would exceed the 2 MB total safety limit.")
-            with _atomic_output_stream(notes_path) as out:
-                out.write(blob)
+            fd, tmp_name = tempfile.mkstemp(prefix=notes_path.name + ".", suffix=".tmp", dir=str(notes_path.parent))
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(blob)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(tmp_name, notes_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
 
         if action == "set":
             if not key or not str(key).strip() or len(str(key)) > 120:

@@ -14,7 +14,7 @@ Scratch MCP processes untrusted project files and may invoke third-party runtime
 ## Filesystem policy
 
 - Resolve paths and symlinks, then verify containment against configured roots.
-- Apply the same policy to source paths, output paths, temporary files, backups, checkpoints, notes, and sidecar files. Derived sibling paths (including notes files and backup directories) must be resolved and authorized too; an in-workspace symlink must not make an external target writable or readable. The legacy compatibility layer now routes these paths through ensure_file_path(), with strict-workspace symlink regression tests.
+- Apply the same policy to source paths, output paths, temporary files, backups, checkpoints, notes, and sidecar files. Derived sibling paths (including notes files and backup directories) must be resolved and authorized too; an in-workspace symlink must not make an external target writable or readable. Project-notes reads now consume the authorized-input stream and writes use the atomic-output stream. Strict-workspace tests reproduce and block a post-authorization notes-file symlink swap and a parent-directory swap during notes publication.
 - Reject device files, pipes, sockets, unexpected directories, and dangerous path forms when a regular file is expected.
 - Folder-based project enumeration must accept filename-only glob patterns, never descend through symlinked directories or Windows junctions, and authorize each matched file beneath the selected root before returning or inspecting it. The shared legacy scanner applies these rules to batch diff and both similarity paths.
 - Checkpoint listing skips symbolic links and Windows reparse-point entries. Each remaining candidate is resolved and authorized as a regular file that remains beneath the canonical backup directory before it can be listed, restored, or pruned. The Python 3.11 fallback checks lstat metadata for FILE_ATTRIBUTE_REPARSE_POINT and has a synthetic metadata regression test.
@@ -23,12 +23,12 @@ Scratch MCP processes untrusted project files and may invoke third-party runtime
 - Read imported `.sprite3` archives and costume/sound/font source files through authorized open handles rather than reopening their paths after authorization. POSIX uses descriptor-relative no-follow operations; Windows uses native handle-relative opens.
 - On Windows, shared helpers open each path component relative to a retained directory handle with `FILE_OPEN_REPARSE_POINT`, then inspect the opened handle's metadata and reject reparse points, devices, and unexpected object types. Retained directory handles deny delete-sharing, preventing an in-use workspace directory from being moved or renamed during the operation.
 - Windows atomic outputs create a temporary file relative to the retained destination-directory handle, publish through `NtSetInformationFile` with `FileRenameInformation` relative to that handle, and clean failures through the file handle. Exclusive outputs use handle-relative `FILE_CREATE` and handle-based cleanup. Strict workspace mode fails closed if the native Windows APIs are unavailable.
-- `path_policy_status()` discloses the active filesystem I/O backend. The fallback on platforms lacking both POSIX descriptor-relative support and the native Windows backend remains best-effort and does not eliminate ancestor-directory races.
+- `path_policy_status()` discloses the active filesystem I/O backend. Platforms lacking both POSIX descriptor-relative support and the native Windows backend retain a best-effort identity-check fallback and do not eliminate ancestor-directory races. Windows strict mode requires the native backend and fails closed if it is unavailable. These guarantees apply only to operations routed through the shared helpers, not to the legacy server as a whole.
 - Avoid accidental overwrite; require a deliberate overwrite policy.
-- Protect runtime/package directories from project-controlled writes. Resolve and contain-check sidecar.js, package.json, package-lock.json, and node_modules beneath the configured runtime root before setup or process launch; reject child symlink escapes.
+- Protect runtime/package directories from project-controlled writes. Current setup resolves and contain-checks sidecar.js, package.json, package-lock.json, and node_modules beneath the configured runtime root and rejects pre-existing child symlink escapes. However, sidecar.js and package.json are still written by pathname after those checks, and npm creates the lockfile and node_modules from the runtime working directory; post-check replacement and process-level filesystem boundaries remain under audit.
 - For archive reads and writes, do not resolve a path and later reopen/replace it by name. On supported POSIX systems, use `open_authorized_file()` to walk directories with `dir_fd` and `O_NOFOLLOW`; parse ZIPs from the returned open handle. Use `atomic_output_file()` to create a temporary file under the opened destination directory, verify it, then publish with a directory-relative rename. Use `exclusive_output_file()` for unique backups and never fall back to path-based cleanup after a descriptor-relative creation. On Windows, these shared helpers use retained directory handles and relative NT opens; atomic publication uses `NtSetInformationFile` with a relative parent handle, while failed output cleanup stays handle-based.
 - Project backups must copy from the authorized source handle and compare SHA-256 hashes of the source before/after copying and the actual backup handle.
-- The current non-POSIX fallback reauthorizes and compares open-file identity, but it does not fully eliminate races involving swapped ancestor directories or Windows reparse points. Do not advertise complete TOCTOU protection on Windows until a native handle-relative/no-follow implementation is available.
+- The best-effort fallback used on platforms without POSIX descriptor-relative or native Windows handle-relative support reauthorizes and compares open-file identity, but does not fully eliminate races involving swapped ancestor directories. Do not treat it as equivalent to either native backend.
 - Re-check authorization immediately before commit.
 
 ## Archive and parser limits
@@ -95,9 +95,10 @@ traversal, opened-handle reparse-point checks, non-delete-sharing retained
 directory handles, atomic relative rename, and handle-based cleanup. A
 windows-latest CI job runs the native Windows regression tests. These
 guarantees apply to the shared helpers, not every legacy direct filesystem
-write; notes, runtime-managed setup files, and other remaining direct-write
-paths still need audit. Other platforms without either native backend retain
-a best-effort identity-check fallback.
+operation. Project-notes reads and writes now use the shared authorized-input
+and atomic-output streams; runtime-managed setup files and other remaining
+path-based operations still need audit. Other platforms without either native
+backend retain a best-effort identity-check fallback.
 
 
 
@@ -132,8 +133,10 @@ compression ratios. `project.json` and `sprite.json` use the existing JSON
 size limit. Unknown but safe editor-specific archive members are retained.
 No archive extraction to the filesystem is performed.
 
-This policy is shared by `ProjectStore.load`, `.sprite3` import, and the
-metadata-only cached project reader. Output archive member names are checked
+This archive validation policy is used by `ProjectStore.load`, `.sprite3` import,
+and the metadata-only cached project reader. The cached reader's pathname-based
+open is still part of the direct input-path audit; archive validation does not
+by itself make that open race-free. Output archive member names are checked
 before writing. ZIP CRC verification still occurs when members are read and
 when generated archives are written.
 

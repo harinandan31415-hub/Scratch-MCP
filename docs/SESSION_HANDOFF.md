@@ -10,11 +10,11 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next. Latest filesystem implementation commit: 08eb3536d76a7ac4988138cceae1a2ec03681a8828f1af3f29e2b5a424bb479d (subsequent documentation commits update this branch).
+- Current working branch: v5-next. Latest implementation commit: 86f376ed6ddc0c12144b706e168b647db58d0f6e21c265892ca493d85692d932 (project-notes authorized-stream migration).
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
-- v5-next currently updates README.md, PRODUCT_VISION.md, ARCHITECTURE.md, and ROADMAP.md to reflect the clarified objective.
+- Draft PR #2 remains open, unmerged, and targeted at v5-foundation. Keep it in draft; do not merge or mark it ready.
 - Strict-workspace transaction staging and initialization cleanup are covered by regression tests and passed on commit ce2433c.
 - Runtime sidecar child paths are containment-checked beneath the runtime root; commit 28730e0 passed Actions runs 51730670766 (push) and 51730677780 (PR synchronize), with 88 tests and the full v4/bundle gates passing.
 - Custom extension registration and runtime loading require exact host-owned URL trust configured outside model/tool arguments; commit f860313 passed Actions runs 51731144782 (push) and 51731150865 (PR synchronize), with 92 tests and the full v4/bundle gates passing.
@@ -55,21 +55,21 @@ The modular Python package is canonical. The historic single-file implementation
 - The sb2gs decompiler now runs with cwd set to the canonical authorized source project's parent. Goboscript build already used its authorized project directory; npm/Node sidecar work is rooted in the host-configured runtime directory.
 - On supported POSIX systems, project archive reads, atomic project saves, and backup creation use descriptor-relative, no-follow filesystem operations. `ProjectStore.load()` consumes the opened authorized handle; `save_atomic()` writes and verifies a temporary archive before same-directory descriptor-relative rename; backups use an authorized open source and exclusive destination creation with SHA-256 verification.
 - On Windows, `open_authorized_file()`, `atomic_output_file()`, and `exclusive_output_file()` use native relative opens from retained directory handles. Every directory component is opened with reparse-point processing disabled and checked from its opened handle; retained directory handles deny delete-sharing so those directories cannot be moved or renamed while the operation is active. Atomic outputs are published with `NtSetInformationFile` using a relative parent handle; cleanup is handle-based. Strict workspace mode refuses the weaker fallback if the native API is unavailable.
-- `path_policy_status()` reports `posix_descriptor_relative`, `windows_handle_relative`, or `best_effort_path_identity`. The native Windows guarantees apply to the shared helpers, not every remaining direct write in the legacy server; notes and runtime-managed paths still need review. Platforms lacking both native backends remain best-effort.
+- `path_policy_status()` reports `posix_descriptor_relative`, `windows_handle_relative`, or `best_effort_path_identity`. Project-notes reads now use the authorized-input stream and writes use the atomic-output stream. The native Windows guarantees still apply only to operations routed through shared helpers, not every legacy filesystem call. Runtime-managed setup and other remaining direct paths still need review; platforms lacking both native backends remain best-effort.
 - The Python 3.11 Windows reparse-point fallback is covered by a mocked lstat result carrying FILE_ATTRIBUTE_REPARSE_POINT, so this branch is tested in the Linux CI environment too.
 - Folder scans now reject path separators, absolute/drive-qualified patterns, and `.`/`..`; recursively walk only ordinary child directories; skip symlinked files/directories and junctions; and authorize matched files beneath the selected root. Both push and PR Actions runs passed after the fix.
-- Latest confirmed filesystem validation after the native Windows backend: push run 51738447848 and PR-synchronize run 51738453612 both passed. The Ubuntu compatibility job ran 104 tests and passed frozen v4 CLI/source-contract checks, the legacy self-test, deterministic bundle generation, and generated-bundle self-test. The Windows job passed 12 native filesystem tests and 21 shared path-policy tests. Validation was performed by GitHub Actions; no local tests were run.
+- Latest confirmed validation: project-notes test-first commit d5d3775 reproduced both post-authorization races (push run 51741675999 and PR run 51741683126 each failed exactly the two new tests). Fix commit 86f376e passed push run 51741785220 and PR run 51741791446. Ubuntu ran 106 tests; compile, frozen v4 CLI/source-contract checks, legacy self-test, deterministic bundle build, and generated-bundle self-test passed. Windows passed 12 native filesystem tests and 21 shared path-policy tests (3 platform-specific skips). Validation was performed by GitHub Actions; no local tests were run.
 
 ## Remaining engineering concerns
 
-1. Finish the direct-write filesystem audit, especially project notes and runtime-managed sidecar/setup files. The native Windows backend is used by the shared authorized-input, atomic-output, and exclusive-output helpers; not every legacy filesystem call has yet been routed through them.
+1. Continue the direct-write/path-reopen audit. Project notes are now migrated; remaining candidates include sidecar.js/package.json/npm setup, the cached project reader and fingerprint input paths, and transaction staging/snapshot/cleanup paths. The Windows backend protects shared helpers only; not every legacy filesystem call has been migrated.
 2. Enforce extension redirect and DNS-rebinding protections at the actual connection boundary. Exact starting-URL trust does not prevent redirects or DNS changes during a fetch.
 3. Replace process-global runtime state (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE) with client/project-scoped sessions and explicit transaction ownership.
 4. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by the current built-in self-tests.
 
 ## Next task order
 
-1. Complete the remaining direct-write audit and route eligible notes/runtime setup writes through shared authorized and atomic helpers.
+1. Audit and migrate runtime-managed sidecar/setup operations and remaining authorized-then-reopened input/temporary transaction paths. Project notes now use authorized and atomic streams.
 2. Enforce connection-time redirect and DNS-rebinding protections for extension fetches.
 3. Design client/project-scoped runtime sessions and transaction ownership.
 4. Continue modular extraction of project persistence/editing behind compatibility adapters and parity tests.
