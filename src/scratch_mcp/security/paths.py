@@ -208,6 +208,10 @@ def _windows_api():
             wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
         ]
         kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+        kernel32.SetFileInformationByHandle.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
         ntdll.NtCreateFile.argtypes = [
             ctypes.POINTER(wintypes.HANDLE), wintypes.ULONG,
             ctypes.POINTER(ObjectAttributes), ctypes.POINTER(IoStatusBlock),
@@ -275,10 +279,12 @@ def _windows_raise_ntstatus(status: int, display_name: str) -> None:
     api = _windows_api()
     if api is None:
         raise OSError(f"NtCreateFile failed for {display_name} (NTSTATUS 0x{status & 0xffffffff:08X}).")
-    signed_status = api["ctypes"].c_long(status).value
+    ctypes = api["ctypes"]
+    signed_status = ctypes.c_long(status).value
     error_code = int(api["ntdll"].RtlNtStatusToDosError(signed_status))
     message = f"Cannot open Windows path component {display_name!r} (NTSTATUS 0x{status & 0xffffffff:08X})."
-    raise OSError(error_code, message)
+    win_error = ctypes.WinError(error_code)
+    raise OSError(win_error.errno, message, display_name, error_code) from win_error
 
 
 def _windows_validate_component(name: str) -> None:
@@ -292,8 +298,15 @@ def _windows_validate_component(name: str) -> None:
         raise PathPolicyError(f"Unsafe Windows path component: {name!r}")
 
 
-def _windows_open_relative_component(parent_handle, name: str, *, directory: bool):
-    """Open one child relative to a retained directory handle, without following reparse points."""
+def _windows_open_relative_component(
+    parent_handle,
+    name: str,
+    *,
+    directory: bool,
+    create: bool = False,
+    writable: bool = False,
+):
+    """Open or exclusively create one child relative to a retained directory handle."""
     _windows_validate_component(name)
     api = _windows_api()
     if api is None:
@@ -323,16 +336,24 @@ def _windows_open_relative_component(parent_handle, name: str, *, directory: boo
     desired_access |= 0x00000001  # FILE_LIST_DIRECTORY / FILE_READ_DATA
     if directory:
         desired_access |= 0x00000020  # FILE_TRAVERSE
+    if writable:
+        desired_access |= 0x00000002 | (0x00000004 if directory else 0x00010000)
     create_options = 0x00200000 | 0x00000020  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+    file_attributes = 0x00000010 if directory else 0x00000080
+    disposition = 0x00000001  # FILE_OPEN
+    if create:
+        disposition = 0x00000002  # FILE_CREATE; never opens an existing child
+        if directory:
+            create_options |= 0x00000001  # FILE_DIRECTORY_FILE
     status = api["ntdll"].NtCreateFile(
         ctypes.byref(output_handle),
         desired_access,
         ctypes.byref(attributes),
         ctypes.byref(io_status),
         None,
-        0,
+        file_attributes if create else 0,
         0x00000001 | 0x00000002 | 0x00000004,  # SHARE_READ | SHARE_WRITE | SHARE_DELETE
-        0x00000001,  # FILE_OPEN
+        disposition,
         create_options,
         None,
         0,
@@ -347,7 +368,7 @@ def _windows_open_relative_component(parent_handle, name: str, *, directory: boo
         raise
 
 
-def _windows_open_root_directory(anchor: str):
+def _windows_open_root_directory(anchor: str, *, writable: bool = False):
     api = _windows_api()
     if api is None:
         raise NotImplementedError("Native Windows handle-relative I/O is unavailable.")
@@ -356,6 +377,8 @@ def _windows_open_root_directory(anchor: str):
     ctypes = api["ctypes"]
     wintypes = api["wintypes"]
     access = 0x00000001 | 0x00000020 | 0x00000080 | 0x00100000
+    if writable:
+        access |= 0x00000002 | 0x00000004
     share = 0x00000001 | 0x00000002 | 0x00000004
     flags = 0x02000000 | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
     handle = api["kernel32"].CreateFileW(anchor, access, share, None, 3, flags, None)
@@ -370,20 +393,96 @@ def _windows_open_root_directory(anchor: str):
         raise
 
 
-def _windows_open_directory_handle(path: pathlib.Path):
+def _windows_open_directory_handle(
+    path: pathlib.Path,
+    *,
+    create: bool = False,
+    writable: bool = False,
+):
     """Walk a Windows absolute path one component at a time from a retained root handle."""
     if not path.is_absolute() or not path.anchor:
         raise PathPolicyError(f"Expected an absolute Windows directory path: {path}")
-    current = _windows_open_root_directory(path.anchor)
+    current = _windows_open_root_directory(path.anchor, writable=writable or create)
     try:
         for component in path.parts[1:]:
-            child = _windows_open_relative_component(current, component, directory=True)
+            try:
+                child = _windows_open_relative_component(
+                    current, component, directory=True, writable=writable or create
+                )
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    child = _windows_open_relative_component(
+                        current, component, directory=True, create=True, writable=True
+                    )
+                except FileExistsError:
+                    child = _windows_open_relative_component(
+                        current, component, directory=True, writable=writable
+                    )
             _windows_close_handle(current)
             current = child
         return current
     except Exception:
         _windows_close_handle(current)
         raise
+
+
+def _windows_rename_handle(
+    file_handle,
+    parent_handle,
+    destination_name: str,
+    *,
+    replace_if_exists: bool,
+) -> None:
+    """Atomically rename an open file to a name relative to its parent handle."""
+    _windows_validate_component(destination_name)
+    api = _windows_api()
+    ctypes = api["ctypes"]
+    wintypes = api["wintypes"]
+
+    class FileRenameInfo(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wintypes.DWORD),
+            ("RootDirectory", wintypes.HANDLE),
+            ("FileNameLength", wintypes.DWORD),
+            ("FileName", ctypes.c_wchar * 1),
+        ]
+
+    encoded_name = destination_name.encode("utf-16-le")
+    name_offset = FileRenameInfo.FileName.offset
+    buffer = ctypes.create_string_buffer(name_offset + len(encoded_name))
+    info = ctypes.cast(buffer, ctypes.POINTER(FileRenameInfo)).contents
+    info.Flags = 0x00000001 if replace_if_exists else 0  # FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+    info.RootDirectory = wintypes.HANDLE(parent_handle)
+    info.FileNameLength = len(encoded_name)
+    ctypes.memmove(ctypes.addressof(buffer) + name_offset, encoded_name, len(encoded_name))
+    if not api["kernel32"].SetFileInformationByHandle(
+        wintypes.HANDLE(file_handle),
+        3,  # FileRenameInfo
+        buffer,
+        len(buffer),
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _windows_mark_handle_for_delete(file_handle) -> None:
+    """Delete a created temporary file through its handle, never through its path."""
+    api = _windows_api()
+    ctypes = api["ctypes"]
+    wintypes = api["wintypes"]
+
+    class FileDispositionInfo(ctypes.Structure):
+        _fields_ = [("DeleteFile", wintypes.BOOLEAN)]
+
+    disposition = FileDispositionInfo(1)
+    if not api["kernel32"].SetFileInformationByHandle(
+        wintypes.HANDLE(file_handle),
+        4,  # FileDispositionInfo
+        ctypes.byref(disposition),
+        ctypes.sizeof(disposition),
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _windows_handle_to_stream(handle, mode: str):
@@ -397,6 +496,12 @@ def _windows_handle_to_stream(handle, mode: str):
         raise ValueError(f"Unsupported Windows handle stream mode: {mode}")
     descriptor = msvcrt.open_osfhandle(int(handle), flags)
     return os.fdopen(descriptor, mode)
+
+
+def _windows_stream_handle(stream):
+    import msvcrt
+
+    return msvcrt.get_osfhandle(stream.fileno())
 
 
 @contextlib.contextmanager
@@ -478,9 +583,9 @@ def atomic_output_file(
 ):
     """Write a same-directory temporary file and atomically publish it.
 
-    On POSIX, both temporary creation and rename are relative to an already
-    opened, no-follow parent-directory descriptor. The fallback re-authorizes
-    the destination and parent immediately before replacement.
+    POSIX and native Windows paths use retained parent-directory handles for
+    temporary creation and publication. Other platforms use the documented
+    best-effort reauthorization fallback.
     """
     resolved = resolve_configured_path(candidate)
     if descriptor_relative_io_available():
@@ -525,6 +630,57 @@ def atomic_output_file(
             os.close(parent_fd)
         return
 
+    if os.name == "nt":
+        if native_windows_handle_io_available():
+            parent_handle = _windows_open_directory_handle(
+                resolved.parent, create=create_parents, writable=True
+            )
+            temporary_name = f".{resolved.name}.{secrets.token_hex(16)}.tmp"
+            temporary_handle = None
+            stream = None
+            try:
+                temporary_handle = _windows_open_relative_component(
+                    parent_handle,
+                    temporary_name,
+                    directory=False,
+                    create=True,
+                    writable=True,
+                )
+                stream = _windows_handle_to_stream(temporary_handle, "w+b")
+                temporary_handle = None  # ownership transferred to the stream
+                yield stream
+                stream.flush()
+                os.fsync(stream.fileno())
+                _windows_rename_handle(
+                    _windows_stream_handle(stream),
+                    parent_handle,
+                    resolved.name,
+                    replace_if_exists=True,
+                )
+            except Exception:
+                if stream is not None:
+                    try:
+                        _windows_mark_handle_for_delete(_windows_stream_handle(stream))
+                    except OSError:
+                        pass
+                elif temporary_handle is not None:
+                    try:
+                        _windows_mark_handle_for_delete(temporary_handle)
+                    except OSError:
+                        pass
+                raise
+            finally:
+                if stream is not None:
+                    stream.close()
+                if temporary_handle is not None:
+                    _windows_close_handle(temporary_handle)
+                _windows_close_handle(parent_handle)
+            return
+        if _mode() == "strict":
+            raise PathPolicyError(
+                "Strict workspace mode on Windows requires native handle-relative no-follow I/O."
+            )
+
     if create_parents:
         resolved.parent.mkdir(parents=True, exist_ok=True)
     elif not resolved.parent.is_dir():
@@ -550,7 +706,6 @@ def atomic_output_file(
         raise
 
 
-
 @contextlib.contextmanager
 def exclusive_output_file(
     candidate: str | os.PathLike[str],
@@ -560,10 +715,8 @@ def exclusive_output_file(
 ):
     """Create a new file exclusively beneath an authorized directory.
 
-    Unlike atomic_output_file(), this publishes the destination name immediately;
-    it is intended for uniquely named backups where O_EXCL collision handling is
-    part of the contract. A failed write removes only the entry created through
-    the same directory descriptor.
+    POSIX and native Windows paths use a retained parent-directory handle and
+    exclusive creation. Other platforms use the documented best-effort fallback.
     """
     resolved = resolve_configured_path(candidate)
     if descriptor_relative_io_available():
@@ -602,6 +755,50 @@ def exclusive_output_file(
         finally:
             os.close(parent_fd)
         return
+
+    if os.name == "nt":
+        if native_windows_handle_io_available():
+            parent_handle = _windows_open_directory_handle(
+                resolved.parent, create=create_parents, writable=True
+            )
+            output_handle = None
+            stream = None
+            try:
+                output_handle = _windows_open_relative_component(
+                    parent_handle,
+                    resolved.name,
+                    directory=False,
+                    create=True,
+                    writable=True,
+                )
+                stream = _windows_handle_to_stream(output_handle, "w+b")
+                output_handle = None  # ownership transferred to the stream
+                yield stream
+                stream.flush()
+                os.fsync(stream.fileno())
+            except Exception:
+                if stream is not None:
+                    try:
+                        _windows_mark_handle_for_delete(_windows_stream_handle(stream))
+                    except OSError:
+                        pass
+                elif output_handle is not None:
+                    try:
+                        _windows_mark_handle_for_delete(output_handle)
+                    except OSError:
+                        pass
+                raise
+            finally:
+                if stream is not None:
+                    stream.close()
+                if output_handle is not None:
+                    _windows_close_handle(output_handle)
+                _windows_close_handle(parent_handle)
+            return
+        if _mode() == "strict":
+            raise PathPolicyError(
+                "Strict workspace mode on Windows requires native handle-relative no-follow I/O."
+            )
 
     if create_parents:
         resolved.parent.mkdir(parents=True, exist_ok=True)
