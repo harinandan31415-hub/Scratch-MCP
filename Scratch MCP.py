@@ -10681,9 +10681,10 @@ def _registered_server_names(kind: str = "tool") -> list[str]:
     """Read the literal MCP registration block so discovery works without the MCP SDK installed."""
     source_path = pathlib.Path(__file__).resolve()
     source = source_path.read_text(encoding="utf-8")
-    start = source.find("def build_server()")
-    if start < 0:
+    match = re.search(r"(?m)^def build_server\s*\(", source)
+    if match is None:
         return []
+    start = match.start()
     end = source.find("\n    return mcp", start)
     if end < 0:
         end = len(source)
