@@ -401,6 +401,75 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                 finally:
                     LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
 
+
+    def test_project_edit_commit_reports_cleanup_pending_after_save(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+                transaction_id = begun["transaction_id"]
+                session = LEGACY._EDIT_SESSIONS[transaction_id]
+                work_dir = Path(session["work_dir"])
+                try:
+                    with patch.object(
+                        LEGACY, "_remove_tree_in_directory",
+                        side_effect=PermissionError("injected post-commit cleanup denial"),
+                    ):
+                        committed = LEGACY._impl_project_edit_impl(
+                            "commit", transaction_id=transaction_id, allow_invalid=True
+                        )
+                    self.assertEqual(committed["status"], "committed")
+                    self.assertFalse(committed["cleanup"]["ok"])
+                    self.assertIn("injected post-commit cleanup denial", committed["cleanup"]["error"])
+                    self.assertTrue(project_path.is_file())
+                    self.assertTrue(work_dir.is_dir())
+                    self.assertIn(transaction_id, LEGACY._EDIT_SESSIONS)
+                    self.assertEqual(session.get("finalized"), "committed")
+                finally:
+                    pending = LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
+                    if pending is not None:
+                        LEGACY._edit_cleanup(pending)
+
+    def test_expired_session_pruning_retains_session_when_cleanup_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+                transaction_id = begun["transaction_id"]
+                session = LEGACY._EDIT_SESSIONS[transaction_id]
+                work_dir = Path(session["work_dir"])
+                session["updated"] = 0
+                try:
+                    with patch.object(
+                        LEGACY, "_remove_tree_in_directory",
+                        side_effect=PermissionError("injected expired cleanup denial"),
+                    ), patch.object(LEGACY.LOG, "warning") as warning:
+                        LEGACY._edit_prune_expired()
+                    self.assertIn(transaction_id, LEGACY._EDIT_SESSIONS)
+                    self.assertEqual(
+                        session.get("cleanup_error"), "injected expired cleanup denial"
+                    )
+                    self.assertTrue(work_dir.is_dir())
+                    warning.assert_called_once()
+                finally:
+                    pending = LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
+                    if pending is not None:
+                        LEGACY._edit_cleanup(pending)
+
     def test_edit_cleanup_propagates_recursive_deletion_errors(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             work_dir = Path(td) / ".scratch-mcp-edit-test"
