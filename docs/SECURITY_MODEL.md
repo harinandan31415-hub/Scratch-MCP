@@ -20,11 +20,13 @@ Scratch MCP processes untrusted project files and may invoke third-party runtime
 - Checkpoint listing skips symbolic links and Windows reparse-point entries. Each remaining candidate is resolved and authorized as a regular file that remains beneath the canonical backup directory before it can be listed, restored, or pruned. The Python 3.11 fallback checks lstat metadata for FILE_ATTRIBUTE_REPARSE_POINT and has a synthetic metadata regression test.
 - External process working directories must be explicit. sb2gs decompilation uses the canonical authorized source project's parent; goboscript build uses its authorized project directory; npm/Node sidecar processes use the host-configured managed runtime root.
 - Use atomic temporary files in the destination directory; validate destination policy before creating directories. User-facing `.sprite3`, project-report, stage-SVG, extracted-asset, and generated-WAV exports now use the shared atomic-output stream; `.sprite3` archives are CRC-checked before publication.
-- Read imported `.sprite3` archives and costume/sound/font source files through authorized open handles rather than reopening their paths after authorization. The tested POSIX path uses descriptor-relative no-follow operations.
-- The non-POSIX fallback still reauthorizes and compares file identity but does not eliminate every ancestor-directory or Windows reparse-point race. Native Windows handle-relative protection remains required.
+- Read imported `.sprite3` archives and costume/sound/font source files through authorized open handles rather than reopening their paths after authorization. POSIX uses descriptor-relative no-follow operations; Windows uses native handle-relative opens.
+- On Windows, shared helpers open each path component relative to a retained directory handle with `FILE_OPEN_REPARSE_POINT`, then inspect the opened handle's metadata and reject reparse points, devices, and unexpected object types. Retained directory handles deny delete-sharing, preventing an in-use workspace directory from being moved or renamed during the operation.
+- Windows atomic outputs create a temporary file relative to the retained destination-directory handle, publish through `NtSetInformationFile` with `FileRenameInformation` relative to that handle, and clean failures through the file handle. Exclusive outputs use handle-relative `FILE_CREATE` and handle-based cleanup. Strict workspace mode fails closed if the native Windows APIs are unavailable.
+- `path_policy_status()` discloses the active filesystem I/O backend. The fallback on platforms lacking both POSIX descriptor-relative support and the native Windows backend remains best-effort and does not eliminate ancestor-directory races.
 - Avoid accidental overwrite; require a deliberate overwrite policy.
 - Protect runtime/package directories from project-controlled writes. Resolve and contain-check sidecar.js, package.json, package-lock.json, and node_modules beneath the configured runtime root before setup or process launch; reject child symlink escapes.
-- For archive reads and writes, do not resolve a path and later reopen/replace it by name. On supported POSIX systems, use `open_authorized_file()` to walk directories with `dir_fd` and `O_NOFOLLOW`; parse ZIPs from the returned open handle. Use `atomic_output_file()` to create a temporary file under the opened destination directory, verify it, then publish with a directory-relative rename. Use `exclusive_output_file()` for unique backups and never fall back to path-based cleanup after a descriptor-relative creation.
+- For archive reads and writes, do not resolve a path and later reopen/replace it by name. On supported POSIX systems, use `open_authorized_file()` to walk directories with `dir_fd` and `O_NOFOLLOW`; parse ZIPs from the returned open handle. Use `atomic_output_file()` to create a temporary file under the opened destination directory, verify it, then publish with a directory-relative rename. Use `exclusive_output_file()` for unique backups and never fall back to path-based cleanup after a descriptor-relative creation. On Windows, these shared helpers use retained directory handles and relative NT opens; atomic publication uses `NtSetInformationFile` with a relative parent handle, while failed output cleanup stays handle-based.
 - Project backups must copy from the authorized source handle and compare SHA-256 hashes of the source before/after copying and the actual backup handle.
 - The current non-POSIX fallback reauthorizes and compares open-file identity, but it does not fully eliminate races involving swapped ancestor directories or Windows reparse points. Do not advertise complete TOCTOU protection on Windows until a native handle-relative/no-follow implementation is available.
 - Re-check authorization immediately before commit.
@@ -84,11 +86,19 @@ roots, resolves existing symlinks before checking containment, supports
 separate file/directory expectations, and rejects special filesystem objects.
 
 This is an additive foundation, not yet global enforcement: the v4
-ensure_file_path helper remains unchanged for compatibility. Before wiring the
-policy into every tool, v5 must define workspace configuration, relative path
-semantics, read/write/output permissions, and a migration/compatibility
-profile. Enforcement must then occur at the application boundary and be
-rechecked immediately before persistence. The resolve/check sequence alone does not eliminate filesystem time-of-check/time-of-use races. ProjectStore archive reads and writes now use descriptor-relative, no-follow operations on supported POSIX systems, with path-swap regression tests. The non-POSIX fallback is best-effort: it reauthorizes and compares opened-file identity, but does not fully close parent-directory or Windows reparse-point races. A native Windows handle-relative implementation is still required before claiming cross-platform TOCTOU protection.
+ensure_file_path helper remains unchanged for compatibility. The path policy
+has legacy, warn, and strict modes; strict mode requires configured roots and
+fails closed when the required platform I/O backend is unavailable. On
+supported POSIX systems, shared input/output helpers use descriptor-relative
+no-follow operations. On Windows, they use native handle-relative directory
+traversal, opened-handle reparse-point checks, non-delete-sharing retained
+directory handles, atomic relative rename, and handle-based cleanup. A
+windows-latest CI job runs the native Windows regression tests. These
+guarantees apply to the shared helpers, not every legacy direct filesystem
+write; notes, runtime-managed setup files, and other remaining direct-write
+paths still need audit. Other platforms without either native backend retain
+a best-effort identity-check fallback.
+
 
 
 ## Workspace path policy configuration
