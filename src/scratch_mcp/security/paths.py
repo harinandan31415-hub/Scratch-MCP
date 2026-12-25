@@ -482,7 +482,8 @@ def _windows_rename_handle(
 
     class FileRenameInfo(ctypes.Structure):
         _fields_ = [
-            ("Flags", wintypes.DWORD),
+            ("Flags", wintypes.DWORD),  # first union: ReplaceIfExists / Flags
+            ("ReplaceIfExists", wintypes.BOOLEAN),
             ("RootDirectory", wintypes.HANDLE),
             ("FileNameLength", wintypes.DWORD),
             ("FileName", ctypes.c_wchar * 1),
@@ -490,12 +491,18 @@ def _windows_rename_handle(
 
     encoded_name = destination_name.encode("utf-16-le")
     name_offset = FileRenameInfo.FileName.offset
-    buffer = ctypes.create_string_buffer(name_offset + len(encoded_name))
+    buffer = ctypes.create_string_buffer(name_offset + len(encoded_name) + 2)
     info = ctypes.cast(buffer, ctypes.POINTER(FileRenameInfo)).contents
-    info.Flags = 0x00000001 if replace_if_exists else 0  # FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+    replace_flag = 1 if replace_if_exists else 0
+    info.Flags = replace_flag
+    info.ReplaceIfExists = replace_flag
     info.RootDirectory = wintypes.HANDLE(parent_handle)
     info.FileNameLength = len(encoded_name)
-    ctypes.memmove(ctypes.addressof(buffer) + name_offset, encoded_name, len(encoded_name))
+    ctypes.memmove(
+        ctypes.addressof(buffer) + name_offset,
+        encoded_name + b"\\x00\\x00",
+        len(encoded_name) + 2,
+    )
     if not api["kernel32"].SetFileInformationByHandle(
         wintypes.HANDLE(file_handle),
         3,  # FileRenameInfo
