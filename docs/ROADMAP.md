@@ -38,7 +38,8 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Anchor npm lockfile generation, npm ci, and Node sidecar startup to the retained runtime directory: POSIX passes `/proc/self/fd/<fd>` through exec; Windows retains the full ancestor handle chain until process creation returns. Strict mode fails closed without a safe cwd mechanism; non-strict modes preserve the pathname fallback.
 - [x] Generate missing package-lock.json files in a random private staging directory; open the generated lockfile without following links and atomically publish it through the retained runtime-root anchor.
 - [x] Run npm ci in the same anchored staging directory so it reads the staged lockfile and creates node_modules away from the live runtime root; publish the completed dependency tree by relative directory rename after safe removal of the previous tree. POSIX verifies source/destination directory identity; Windows renames an opened directory handle.
-- [ ] Evaluate OS-level isolation for npm and its lifecycle scripts. Staging and directory-handle publication prevent live-root child redirection, but npm scripts and same-identity processes can still affect writable paths; this is not a process sandbox.
+- [x] Disable npm package lifecycle scripts during `npm ci` by default with `--ignore-scripts`; allow them only through the host-only `SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS=1` startup setting and report the selected policy from `vm_setup_sidecar`.
+- [ ] Evaluate a restricted process identity or OS-level sandbox for hosts that explicitly enable npm lifecycle scripts. With opt-in enabled, scripts still run under the server identity; staging is not a sandbox.
 - [x] Implement native Windows handle-relative/reparse-point protection for the shared path helpers. Strict Windows workspace mode fails closed if this backend is unavailable; platforms without either native backend retain a best-effort fallback.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [x] Enforce screenshot extension HTTP(S) policy at the connection boundary: resolve and validate the complete DNS answer set, dial a pinned public IP, preserve the original TLS identity, allow exact trusted GET URLs only, and reject redirects.
@@ -121,7 +122,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Decide whether npm installation and lifecycle scripts need a restricted process identity or OS sandbox. The install tree is staged and published safely, but same-identity code is not sandboxed.
+1. Evaluate a restricted process identity or OS-level sandbox for hosts that explicitly enable npm lifecycle scripts; default installs suppress scripts, but opt-in execution still uses the server identity.
 2. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
 3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
 4. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
