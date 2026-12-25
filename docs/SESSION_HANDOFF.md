@@ -10,7 +10,7 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Branch and repository state
 
-- Current working branch: v5-next. Latest implementation commit: 3fc1e49a0ddaf4e45ff990da0dbb4827e8eba478ead9da32008d967a8202ca05; latest regression-coverage commit: 638461d5be3b9ad0786322c3996cd74aafc51a9eba05d12dbb87ef5b9867373e (subsequent commits update documentation).
+- Current working branch: v5-next. Latest filesystem implementation commit: 93131c4e9c7c1750d84fa9b71fae36fed34b6589eeb62732ec4a5ef8ae67016c (subsequent documentation commits update this branch).
 - Base: v5-foundation at 37a2fa00439a73ce46ff3c9131d29f903c946d51.
 - main remains the original v4.0.0 upload.
 - v5-foundation contains the recovered v5 work and its commit history.
@@ -27,6 +27,10 @@ The modular Python package is canonical. The historic single-file implementation
 - Coverage commit 638461d adds a platform-independent synthetic-lstat test for the Windows reparse-point fallback used on Python 3.11. Push run 51733395923 and PR-synchronize run 51733402397 both passed with 97 tests and all v4/bundle gates.
 - The v5 reliability sprint added same-project commit serialization across fingerprint verification and atomic persistence, plus collision-resistant, byte-verified automatic and manual backups. GitHub Actions runs 51620352226 (push) and 51620361234 (PR synchronize) passed on implementation commit 8c97367.
 - The existing v5 CI run at 37a2fa00439a73ce46ff3c9131d29f903c946d51 succeeded.
+- Test-first commit 0429a93 added project-store path-swap regressions; Actions run 51733943051 reproduced both gaps (99 tests, two failures): load could follow a file changed to an external symlink after authorization, and save could publish through a parent changed to an external symlink.
+- The new `src/scratch_mcp/security/paths.py` helpers provide descriptor-relative, no-follow opens, atomic same-directory output, and exclusive file creation on POSIX systems that expose `dir_fd`, `O_NOFOLLOW`, and `O_DIRECTORY`. `ProjectStore.load()` reads from an authorized open file handle; `save_atomic()` verifies a temporary archive and publishes it with a directory-relative rename; automatic backups use an authorized source handle and an exclusive destination handle with SHA-256 checks.
+- Coverage commit b3943db added direct race-injection tests for the open and atomic-output primitives. The capability check is cached at module import (commit 93131c4), so monkeypatching `os.open` in a test cannot silently change the selected security strategy.
+- PR-synchronize run 51734506623 passed the complete workflow with 102 tests, frozen v4 CLI/source-contract checks, the legacy self-test, deterministic bundle generation, and generated-bundle self-test. Push run 51734499513 was still pending at the latest check; do not count it as passed.
 
 ## Current implementation facts
 
@@ -47,14 +51,16 @@ The modular Python package is canonical. The historic single-file implementation
 - Test-first commits reproduced the transaction race, timestamp collision, notes/backup symlink escapes, sidecar child symlink escapes, model-only extension trust bypass, folder-scan traversal/symlink escapes, checkpoint-listing symlink metadata exposure, and an implicit decompiler working directory before their fixes.
 - Checkpoint listings skip symbolic links and Windows reparse-point entries; each returned checkpoint is resolved, authorized, confined to the canonical backup directory, and required to be a regular file.
 - The sb2gs decompiler now runs with cwd set to the canonical authorized source project's parent. Goboscript build already used its authorized project directory; npm/Node sidecar work is rooted in the host-configured runtime directory.
+- On supported POSIX systems, project archive reads, atomic project saves, and backup creation now use descriptor-relative, no-follow filesystem operations. `ProjectStore.load()` consumes the opened authorized handle; `save_atomic()` writes and verifies a temporary archive before same-directory descriptor-relative rename; backups use an authorized open source and exclusive destination creation with SHA-256 verification.
+- On non-POSIX systems the helpers reauthorize and compare the opened file identity, but this is a best-effort fallback and does not fully eliminate ancestor-directory/reparse-point races. Native Windows handle-relative/reparse-point protection remains open.
 - The Python 3.11 Windows reparse-point fallback is covered by a mocked lstat result carrying FILE_ATTRIBUTE_REPARSE_POINT, so this branch is tested in the Linux CI environment too.
 - Folder scans now reject path separators, absolute/drive-qualified patterns, and `.`/`..`; recursively walk only ordinary child directories; skip symlinked files/directories and junctions; and authorize matched files beneath the selected root. Both push and PR Actions runs passed after the fix.
-- Latest validated change set: 92 unit tests; v4 CLI and contract checks; legacy self-test; portable bundle build and bundle self-test all passed. The sidecar and extension-trust implementation commits have passing push and PR-synchronize workflows.
+- Latest confirmed filesystem validation: PR-synchronize run 51734506623 passed 102 unit tests plus the v4 CLI/source contract, legacy self-test, deterministic portable bundle build, and generated bundle self-test. The matching push run 51734499513 was pending when last checked. Validation was performed by GitHub Actions; no local checkout was available.
 
 ## Remaining engineering concerns
 
-1. Complete the filesystem audit across remaining input/output and import/export paths. Several export helpers authorize their destination but still write directly rather than through a shared atomic-output helper.
-2. Close filesystem TOCTOU gaps: canonical path resolution followed by a later path-based open/replace is not descriptor-relative race protection.
+1. Finish the remaining import/export and direct-output audit; route remaining exports through the shared atomic-output helper and add per-tool regression coverage.
+2. Implement native Windows handle-relative/no-follow operations. The current non-POSIX identity-check fallback is not a complete defense against parent-directory/reparse-point races.
 3. Enforce extension redirect and DNS/network policy at connection time. Current host trust approves exact starting URLs but does not fully prevent redirects or DNS rebinding during real extension fetches.
 4. Runtime state is process-global (BUILTIN_VM, NODE_SIDECAR, ACTIVE_VM_ENGINE). Multi-client HTTP use needs client/project-scoped sessions and transaction ownership.
 5. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by the current built-in self-tests.
