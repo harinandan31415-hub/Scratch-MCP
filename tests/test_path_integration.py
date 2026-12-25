@@ -714,13 +714,11 @@ class LegacyPathIntegrationTests(unittest.TestCase):
                                 actions=[{"op": "injected", "params": {}}],
                             )
                         self.assertEqual(failed["status"], "apply_failed")
-                        cleanup.assert_called_once_with(
-                            session["work_dir"],
-                            Path(session["staged_path"]).with_name(
-                                f"batch-{cleanup.call_args.args[1].split('-')[1].split('.')[0]}.snapshot"
-                            ).name,
-                            missing_ok=True,
-                        )
+                        cleanup.assert_called_once()
+                        self.assertEqual(cleanup.call_args.args[0], session["work_dir"])
+                        self.assertTrue(cleanup.call_args.args[1].startswith("batch-"))
+                        self.assertTrue(cleanup.call_args.args[1].endswith(".snapshot"))
+                        self.assertEqual(cleanup.call_args.kwargs, {"missing_ok": True})
 
                     with patch.object(LEGACY, "_unlink_file_in_directory", wraps=unlink) as cleanup:
                         with patch.object(LEGACY, "_edit_apply_one", return_value={}):
