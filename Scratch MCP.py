@@ -7967,7 +7967,7 @@ def _project_fingerprint(path: str) -> str:
     """Streaming SHA-256 fingerprint used for optimistic edit concurrency."""
     p = ensure_file_path(path)
     h = hashlib.sha256()
-    with p.open("rb") as f:
+    with _authorized_input_stream(p) as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -7976,47 +7976,46 @@ def _project_fingerprint(path: str) -> str:
 def _load_project_json_cached(path: str) -> tuple[dict[str, Any], dict[str, Any], tuple[str, int, int]]:
     """Load only project.json and ZIP metadata; do not decompress costume/audio assets."""
     p = ensure_file_path(path)
-    if not p.is_file():
-        raise FileNotFoundError(f"Project file not found: {p}")
-    st = p.stat()
-    key = (str(p.resolve()), int(st.st_size), int(st.st_mtime_ns))
-    with _PROJECT_READ_CACHE_LOCK:
-        cached = _PROJECT_READ_CACHE.get(key)
-        if cached is not None:
-            _PROJECT_READ_CACHE.move_to_end(key)
-            return cached["data"], cached["archive"], key
-    with zipfile.ZipFile(p, "r") as zf:
-        infos = zf.infolist()
-        if _validate_archive_infos is not None:
-            archive_stats = _validate_archive_infos(infos)
-            total_uncompressed = archive_stats["uncompressed_bytes"]
-        else:
-            total_uncompressed = sum(x.file_size for x in infos)
-            if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                raise ValueError(f"Archive expands to {total_uncompressed:,} bytes (limit {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,}).")
-        if _require_unique_archive_member is not None:
-            project_info = _require_unique_archive_member(infos, "project.json")
-        else:
-            project_info = next((x for x in infos if x.filename == "project.json"), None)
-            if project_info is None:
-                raise ValueError(f"'{p.name}' has no project.json.")
-        if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
-            raise ValueError("project.json exceeds the configured safety limit.")
-        raw = zf.read(project_info)
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Invalid project.json: {exc}") from exc
-        if not isinstance(data, dict) or not isinstance(data.get("targets"), list):
-            raise ValueError("project.json is missing a valid targets list.")
-        archive = {
-            "file_size": int(st.st_size),
-            "project_json_bytes": len(raw),
-            "uncompressed_bytes": total_uncompressed,
-            "archive_entries": len(infos),
-            "asset_entries": sum(1 for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
-            "asset_bytes": sum(x.file_size for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
-        }
+    with _authorized_input_stream(p) as project_stream:
+        st = os.fstat(project_stream.fileno())
+        key = (str(p), int(st.st_size), int(st.st_mtime_ns))
+        with _PROJECT_READ_CACHE_LOCK:
+            cached = _PROJECT_READ_CACHE.get(key)
+            if cached is not None:
+                _PROJECT_READ_CACHE.move_to_end(key)
+                return cached["data"], cached["archive"], key
+        with zipfile.ZipFile(project_stream, "r") as zf:
+            infos = zf.infolist()
+            if _validate_archive_infos is not None:
+                archive_stats = _validate_archive_infos(infos)
+                total_uncompressed = archive_stats["uncompressed_bytes"]
+            else:
+                total_uncompressed = sum(x.file_size for x in infos)
+                if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                    raise ValueError(f"Archive expands to {total_uncompressed:,} bytes (limit {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,}).")
+            if _require_unique_archive_member is not None:
+                project_info = _require_unique_archive_member(infos, "project.json")
+            else:
+                project_info = next((x for x in infos if x.filename == "project.json"), None)
+                if project_info is None:
+                    raise ValueError(f"'{p.name}' has no project.json.")
+            if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
+                raise ValueError("project.json exceeds the configured safety limit.")
+            raw = zf.read(project_info)
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Invalid project.json: {exc}") from exc
+            if not isinstance(data, dict) or not isinstance(data.get("targets"), list):
+                raise ValueError("project.json is missing a valid targets list.")
+            archive = {
+                "file_size": int(st.st_size),
+                "project_json_bytes": len(raw),
+                "uncompressed_bytes": total_uncompressed,
+                "archive_entries": len(infos),
+                "asset_entries": sum(1 for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
+                "asset_bytes": sum(x.file_size for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
+            }
     # Parsed Python objects and their semantic index are substantially larger
     # than source JSON; use a conservative multiplier for the cache weight.
     cache_weight = len(raw) * 4
@@ -8028,7 +8027,6 @@ def _load_project_json_cached(path: str) -> tuple[dict[str, Any], dict[str, Any]
             while len(_PROJECT_READ_CACHE) > _PROJECT_READ_CACHE_MAX or sum(int(v.get("cache_weight", 0)) for v in _PROJECT_READ_CACHE.values()) > _PROJECT_READ_CACHE_MAX_WEIGHT:
                 _PROJECT_READ_CACHE.popitem(last=False)
     return data, archive, key
-
 
 def _project_cache_entry(key: tuple[str, int, int]) -> Optional[dict[str, Any]]:
     with _PROJECT_READ_CACHE_LOCK:
