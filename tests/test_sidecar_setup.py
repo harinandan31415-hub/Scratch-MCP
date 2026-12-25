@@ -70,6 +70,40 @@ class SidecarSetupTests(unittest.TestCase):
             self.assertEqual(package["dependencies"]["scratch-vm"], "1.2.3")
             self.assertEqual(package["dependencies"]["@turbowarp/packager"], "2.3.4")
 
+
+    def test_node_sidecar_process_starts_from_anchored_runtime_directory(self) -> None:
+        runtime = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(runtime, ignore_errors=True))
+        (runtime / "sidecar.js").write_text("// sidecar", encoding="utf-8")
+        (runtime / "node_modules").mkdir()
+        client = LEGACY.NodeSidecarClient(str(runtime))
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = None
+                self.stdout = None
+
+            @staticmethod
+            def poll():
+                return 0
+
+        fake_process = FakeProcess()
+        env = {"SCRATCH_MCP_PATH_MODE": "strict", "SCRATCH_MCP_WORKSPACE_ROOTS": str(runtime.parent)}
+        with patch.dict("os.environ", env, clear=False), patch.object(
+            LEGACY.shutil, "which", return_value="/fake/node"
+        ), patch.object(
+            LEGACY.subprocess, "Popen", return_value=fake_process
+        ) as popen, patch.object(LEGACY.threading, "Thread") as thread:
+            client._ensure_started()
+
+        args, kwargs = popen.call_args
+        self.assertEqual(args[0], ["/fake/node", "sidecar.js"])
+        self.assertTrue(str(kwargs["cwd"]).startswith("/proc/self/fd/"))
+        self.assertIn("pass_fds", kwargs)
+        self.assertTrue(kwargs["pass_fds"])
+        thread.assert_called_once()
+        client.close()
+
     def test_existing_runtime_without_lockfile_remains_loadable(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             runtime = Path(td)
