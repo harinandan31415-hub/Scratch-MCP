@@ -3972,6 +3972,96 @@ function fetchPinnedExtensionResponse(parsed, pinnedAddress, requestHeaders = {}
   });
 }
 
+
+function installNetworkEgressGuards(scope, guardSource) {
+  const blockedNetworkTransport = function () {
+    throw new DOMException(
+      'This network transport is disabled in the screenshot sandbox.',
+      'NotAllowedError'
+    );
+  };
+  for (const name of [
+    'RTCPeerConnection',
+    'webkitRTCPeerConnection',
+    'mozRTCPeerConnection',
+    'WebTransport',
+    'WebSocket',
+    'EventSource'
+  ]) {
+    if (typeof scope[name] === 'function') {
+      try {
+        scope.Object.defineProperty(scope, name, {
+          value: blockedNetworkTransport,
+          configurable: false,
+          writable: false
+        });
+      } catch (_) {
+        throw new Error('Could not disable browser network transport: ' + name);
+      }
+    }
+  }
+
+  const installWorkerGuard = (constructorName) => {
+    const NativeWorker = scope[constructorName];
+    if (typeof NativeWorker !== 'function' || NativeWorker.__scratchMcpEgressGuarded) {
+      return;
+    }
+    const GuardedWorker = new scope.Proxy(NativeWorker, {
+      construct(target, args) {
+        if (!scope.Blob || !scope.URL || !scope.location || typeof guardSource !== 'string') {
+          throw new Error('Worker egress guard bootstrap is unavailable.');
+        }
+        const originalUrl = args[0] instanceof scope.URL ? args[0].href : String(args[0]);
+        const resolvedUrl = new scope.URL(originalUrl, scope.location.href).href;
+        if (!/^(https?:|blob:|file:|data:)/i.test(resolvedUrl)) {
+          throw new Error('Unsupported worker script scheme in screenshot sandbox.');
+        }
+
+        const workerOptions = args[1] && typeof args[1] === 'object' ? args[1] : {};
+        const moduleWorker = workerOptions.type === 'module';
+        const workerBootstrap =
+          '(' + guardSource + ')(self, ' + JSON.stringify(guardSource) + ');\n' +
+          'self.postMessage({__scratchMcpEgressGuardReady: true});\n' +
+          (moduleWorker
+            ? 'import(' + JSON.stringify(resolvedUrl) + ');\n'
+            : 'importScripts(' + JSON.stringify(resolvedUrl) + ');\n');
+        const bootstrapUrl = scope.URL.createObjectURL(
+          new scope.Blob([workerBootstrap], {type: 'text/javascript'})
+        );
+        const worker = scope.Reflect.construct(target, [bootstrapUrl, ...args.slice(1)]);
+        const releaseBootstrap = () => {
+          try {
+            scope.URL.revokeObjectURL(bootstrapUrl);
+          } catch (_) {}
+        };
+        const onBootstrapReady = (event) => {
+          if (event.data && event.data.__scratchMcpEgressGuardReady === true) {
+            worker.removeEventListener('message', onBootstrapReady);
+            releaseBootstrap();
+          }
+        };
+        worker.addEventListener('message', onBootstrapReady);
+        worker.addEventListener('error', releaseBootstrap, {once: true});
+        const originalTerminate = worker.terminate.bind(worker);
+        worker.terminate = () => {
+          releaseBootstrap();
+          return originalTerminate();
+        };
+        return worker;
+      }
+    });
+    scope.Object.defineProperty(GuardedWorker, '__scratchMcpEgressGuarded', {
+      value: true,
+      configurable: false,
+      writable: false
+    });
+    scope[constructorName] = GuardedWorker;
+  };
+
+  installWorkerGuard('Worker');
+  installWorkerGuard('SharedWorker');
+}
+
 async function handle(method, params = {}) {
   switch (method) {
     case 'ping':
@@ -4048,25 +4138,10 @@ async function handle(method, params = {}) {
             reason: 'WebSocket egress is disabled in the screenshot sandbox.'
           });
         });
-        await context.addInitScript(() => {
-          const blockedNetworkTransport = function () {
-            throw new DOMException('This network transport is disabled in the screenshot sandbox.', 'NotAllowedError');
-          };
-          for (const name of [
-            'RTCPeerConnection',
-            'webkitRTCPeerConnection',
-            'mozRTCPeerConnection',
-            'WebTransport'
-          ]) {
-            if (typeof globalThis[name] === 'function') {
-              Object.defineProperty(globalThis, name, {
-                value: blockedNetworkTransport,
-                configurable: false,
-                writable: false
-              });
-            }
-          }
-        });
+        await context.addInitScript(
+          installNetworkEgressGuards,
+          installNetworkEgressGuards.toString()
+        );
         const page = await context.newPage();
         const allowedExtensionUrls = new Set(
           (params.allowedExtensionUrls || []).map((value) => new URL(value).href)
@@ -4090,6 +4165,9 @@ async function handle(method, params = {}) {
               .replace(/^\[|\]$/g, '')
               .replace(/\.$/, '')
               .toLowerCase();
+            if (!Object.prototype.hasOwnProperty.call(allowedExtensionHosts, hostKey)) {
+              return route.abort();
+            }
             const pinnedAddress = allowedExtensionHosts[hostKey];
             if (!pinnedAddress) return route.abort();
             const response = await fetchPinnedExtensionResponse(
