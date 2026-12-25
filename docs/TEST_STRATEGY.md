@@ -27,7 +27,7 @@
 
 ## Release gates
 
-A change that modifies project serialization must pass round-trip tests. A change that edits blocks must pass graph validation and fixtures for affected opcode families. A change that touches extensions, network, paths, archives, or subprocesses must pass the security suite. Folder-scan tests must verify both that path-bearing patterns are rejected and that recursive enumeration never crosses symlink/junction boundaries. Checkpoint tests must verify symlink/reparse entries are not followed or exposed; subprocess tests must assert an authorized working directory. Runtime claims require matching real-engine verification.
+A change that modifies project serialization must pass round-trip tests. A change that edits blocks must pass graph validation and fixtures for affected opcode families. A change that touches extensions, network, paths, archives, or subprocesses must pass the security suite. Folder-scan tests must verify both that path-bearing patterns are rejected and that recursive enumeration never crosses symlink/junction boundaries. Checkpoint tests must verify symlink/reparse entries are not followed or exposed; the Python 3.11 reparse fallback must be exercised with synthetic lstat metadata; subprocess tests must assert an authorized working directory. Runtime claims require matching real-engine verification.
 
 ## Failure policy
 
