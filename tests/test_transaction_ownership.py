@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "Scratch MCP.py"
@@ -62,22 +63,32 @@ class TransactionOwnershipTests(unittest.TestCase):
             LEGACY._impl_project_edit("rollback", transaction_id=txid, owner_scope="client-a")
 
     def test_stdio_scope_is_process_local(self) -> None:
-        self.assertEqual(LEGACY._resolve_mcp_client_scope(None, "stdio"), "stdio")
+        first = LEGACY._request_owner_scope(SimpleNamespace(headers=None), transport="stdio")
+        second = LEGACY._request_owner_scope(SimpleNamespace(headers=None), transport="stdio")
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("stdio:"))
 
-    def test_http_scope_uses_stable_session_header(self) -> None:
-        first = SimpleNamespace(headers={"Mcp-Session-Id": "session-one"})
-        second = SimpleNamespace(headers={"mcp-session-id": "session-one"})
-        other = SimpleNamespace(headers={"mcp-session-id": "session-two"})
-        scope_a = LEGACY._resolve_mcp_client_scope(first, "streamable-http")
-        scope_b = LEGACY._resolve_mcp_client_scope(second, "streamable-http")
-        scope_other = LEGACY._resolve_mcp_client_scope(other, "streamable-http")
-        self.assertEqual(scope_a, scope_b)
-        self.assertNotEqual(scope_a, scope_other)
-        self.assertNotIn("session-one", scope_a)
+    def test_http_scope_uses_verified_oauth_identity_not_headers(self) -> None:
+        token = SimpleNamespace(
+            client_id="scratch-editor",
+            subject="user-17",
+            resource="https://scratch-mcp.example",
+            claims={"iss": "https://identity.example", "sub": "user-17"},
+        )
+        context = SimpleNamespace(headers={"x-client-id": "spoofed"})
+        with patch.object(LEGACY, "_get_authenticated_mcp_access_token", return_value=token):
+            first = LEGACY._request_owner_scope(context, transport="streamable-http")
+            second = LEGACY._request_owner_scope(context, transport="streamable-http")
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("oauth:"))
+        self.assertNotIn("user-17", first)
+        self.assertNotIn("spoofed", first)
 
-    def test_http_without_stable_session_identity_fails_closed(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "stable MCP session identity"):
-            LEGACY._resolve_mcp_client_scope(SimpleNamespace(headers={}), "streamable-http")
+    def test_http_without_verified_oauth_identity_fails_closed(self) -> None:
+        context = SimpleNamespace(headers={"x-client-id": "spoofed"})
+        with patch.object(LEGACY, "_get_authenticated_mcp_access_token", return_value=None):
+            with self.assertRaises(PermissionError):
+                LEGACY._request_owner_scope(context, transport="streamable-http")
 
 
 if __name__ == "__main__":
