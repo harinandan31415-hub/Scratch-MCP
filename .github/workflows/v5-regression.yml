@@ -159,3 +159,51 @@ jobs:
           path: artifacts/v4-baseline/
           if-no-files-found: warn
           retention-days: 30
+
+  windows-path-security:
+    name: Native Windows filesystem security (Python 3.11)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: src
+    steps:
+      - name: Download exact Windows path sources from the triggered commit
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const files = [
+              "src/scratch_mcp/__init__.py",
+              "src/scratch_mcp/security/__init__.py",
+              "src/scratch_mcp/security/paths.py",
+              "tests/test_windows_path_security.py"
+            ];
+            for (const file of files) {
+              const response = await github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path: file,
+                ref: context.sha
+              });
+              const entry = response.data;
+              if (Array.isArray(entry) || entry.type !== "file" || !entry.content) {
+                throw new Error(`Expected a file with inline content: ${file}`);
+              }
+              const destination = path.join(process.env.GITHUB_WORKSPACE, file);
+              fs.mkdirSync(path.dirname(destination), { recursive: true });
+              fs.writeFileSync(destination, Buffer.from(entry.content, "base64"));
+              core.info(`Downloaded ${file} (${entry.size} bytes)`);
+            }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile Windows path implementation and tests
+        run: python -m py_compile src/scratch_mcp/security/paths.py tests/test_windows_path_security.py
+
+      - name: Run native Windows filesystem tests
+        run: python -m unittest discover -s tests -p "test_windows_path_security.py" -v
+
