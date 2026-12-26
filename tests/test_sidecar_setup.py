@@ -890,7 +890,14 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
                 )
 
             def fake_appcontainer(**kwargs):
-                sandbox_calls.append(dict(kwargs))
+                captured = dict(kwargs)
+                captured["toolchain_node_was_present"] = Path(
+                    kwargs["executable"]
+                ).is_file()
+                captured["toolchain_npm_cli_was_present"] = Path(
+                    kwargs["arguments"][0]
+                ).is_file()
+                sandbox_calls.append(captured)
                 return subprocess.CompletedProcess(
                     [kwargs["executable"], *kwargs["arguments"]],
                     0,
@@ -938,9 +945,11 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             toolchain = Path(sandbox["executable"]).parent
             copied_npm_cli = Path(sandbox["arguments"][0])
             self.assertEqual(toolchain.name, "toolchain")
-            self.assertTrue((toolchain / "node.exe").is_file())
-            self.assertTrue(copied_npm_cli.is_file())
-            self.assertEqual(copied_npm_cli.parent.parent, toolchain / "npm")
+            self.assertEqual(Path(sandbox["executable"]).name, "node.exe")
+            self.assertTrue(sandbox["toolchain_node_was_present"])
+            self.assertTrue(sandbox["toolchain_npm_cli_was_present"])
+            self.assertEqual(copied_npm_cli.name, "npm-cli.js")
+            self.assertEqual(copied_npm_cli.parent.parent.name, "npm")
             self.assertEqual(
                 sandbox["arguments"][1:],
                 ["rebuild", "--offline", "--no-audit", "--no-fund"],
