@@ -857,6 +857,8 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             npm_cli = npm_root / "bin" / "npm-cli.js"
             node_root.mkdir()
             npm_cli.parent.mkdir(parents=True)
+            (npm_root / "lib").mkdir()
+            (npm_root / "node_modules").mkdir()
             node_path = node_root / "node.exe"
             npm_cmd = node_root / "npm.cmd"
             node_path.write_text("trusted test node placeholder", encoding="utf-8")
@@ -965,9 +967,16 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
                 working / "node_modules",
             )
             self.assertEqual(
-                Path(sandbox["recursive_readable_directories"][0]),
-                npm_root,
+                [Path(path) for path in sandbox["recursive_readable_directories"]],
+                [
+                    npm_root / "bin",
+                    npm_root / "lib",
+                    npm_root / "node_modules",
+                ],
             )
+            readable_files = {Path(path) for path in sandbox["readable_files"]}
+            self.assertIn(npm_root / "package.json", readable_files)
+            self.assertIn(npm_cli, readable_files)
 
     def test_appcontainer_mode_fails_closed_on_non_windows(self) -> None:
         with tempfile.TemporaryDirectory() as td:
