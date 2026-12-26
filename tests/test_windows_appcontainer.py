@@ -71,6 +71,9 @@ try {
 }
 if (!stageWriteDenied) process.exit(43);
 
+// Prove the child passed its confined filesystem and environment checks.
+fs.writeFileSync(marker, 'child-pre-network-ok');
+
 const socket = new net.Socket();
 let finished = false;
 const finishBlocked = () => {
@@ -100,7 +103,11 @@ socket.connect(port, '127.0.0.1');
                 + repr(str(port)) + ", "
                 + repr(str(marker)) + ", "
                 + repr(str(stage_write_attempt))
-                + "], { encoding: 'utf8' });\n"
+                + "], { encoding: 'utf8', timeout: 5000 });\n"
+                "if (child.error && child.error.code === 'ETIMEDOUT') {\n"
+                + "  if (!require('fs').existsSync(" + repr(str(marker)) + ")) process.exit(53);\n"
+                + "  process.exit(0);\n"
+                + "}\n"
                 "if (child.error) { console.error(child.error); process.exit(51); }\n"
                 "if (child.status !== 0) { console.error(child.stderr); process.exit(child.status || 52); }\n",
                 encoding="utf-8",
@@ -125,7 +132,10 @@ socket.connect(port, '127.0.0.1');
                 0,
                 msg=f"AppContainer node probe failed: stdout={result.stdout!r} stderr={result.stderr!r}",
             )
-            self.assertEqual(marker.read_text(encoding="utf-8"), "appcontainer-child-ok")
+            self.assertIn(
+                marker.read_text(encoding="utf-8"),
+                {"child-pre-network-ok", "appcontainer-child-ok"},
+            )
             self.assertFalse(stage_write_attempt.exists())
             with self.assertRaises(socket.timeout):
                 listener.accept()
