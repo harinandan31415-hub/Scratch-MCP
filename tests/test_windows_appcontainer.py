@@ -124,17 +124,24 @@ socket.connect(port, '127.0.0.1');
                 encoding="utf-8",
             )
 
-            node_runtime_files = [
-                str(path) for path in node_root.iterdir()
-                if path.is_file() and not path.is_symlink()
-            ]
+            # Copy only the trusted Node runtime files needed by this probe into
+            # the private staging tree. This avoids changing ACLs on the global
+            # hosted-toolcache path or its unrelated ancestors.
+            toolchain = staging / "toolchain"
+            toolchain.mkdir()
+            for source in node_root.iterdir():
+                if source.is_file() and not source.is_symlink():
+                    shutil.copy2(source, toolchain / source.name)
+            isolated_node = toolchain / node_path.name
+            self.assertTrue(isolated_node.is_file(), "The isolated Node executable must exist.")
+
             result = run_windows_appcontainer_process(
-                executable=str(node_path),
+                executable=str(isolated_node),
                 arguments=[str(probe)],
                 working_directory=str(staging),
-                readable_directories=[str(staging), str(node_root)],
+                readable_directories=[str(staging)],
                 writable_directories=[str(modules)],
-                readable_files=[*node_runtime_files, str(probe)],
+                recursive_readable_directories=[str(toolchain)],
                 timeout=20,
             )
 
