@@ -732,10 +732,23 @@ def _copy_appcontainer_read_only_directory(
                         destination_entry,
                         follow_symlinks=False,
                     )
+                    copied_info = destination_entry.lstat()
                 except OSError as exc:
                     raise ProcessSandboxError(
                         f"Cannot copy an AppContainer runtime file: {source_entry}"
                     ) from exc
+                if (
+                    not stat.S_ISREG(copied_info.st_mode)
+                    or stat.S_ISLNK(copied_info.st_mode)
+                    or getattr(copied_info, "st_file_attributes", 0) & 0x400
+                ):
+                    try:
+                        destination_entry.unlink()
+                    except OSError:
+                        pass
+                    raise ProcessSandboxError(
+                        f"Refusing a link, reparse point, or special copied runtime entry: {destination_entry}"
+                    )
             else:
                 raise ProcessSandboxError(
                     f"Refusing a special file in the AppContainer copy source: {source_entry}"
