@@ -847,5 +847,130 @@ class SidecarSetupTests(unittest.TestCase):
             if os.name == "posix":
                 self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
 
+
+class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
+    def test_appcontainer_mode_runs_offline_rebuild_with_private_toolchain(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            node_root = root / "node"
+            npm_root = node_root / "node_modules" / "npm"
+            npm_cli = npm_root / "bin" / "npm-cli.js"
+            node_root.mkdir()
+            npm_cli.parent.mkdir(parents=True)
+            node_path = node_root / "node.exe"
+            npm_cmd = node_root / "npm.cmd"
+            node_path.write_text("trusted test node placeholder", encoding="utf-8")
+            npm_cmd.write_text("@echo off\\r\\n", encoding="utf-8")
+            npm_cli.write_text("// trusted test npm cli placeholder\\n", encoding="utf-8")
+            (npm_root / "package.json").write_text(
+                json.dumps({"name": "npm", "version": "10.0.0"}),
+                encoding="utf-8",
+            )
+            client = LEGACY.NodeSidecarClient(str(root / "runtime"))
+            commands: list[tuple[list[str], dict[str, object]]] = []
+            sandbox_calls: list[dict[str, object]] = []
+
+            def fake_run(command, **kwargs):
+                commands.append((list(command), dict(kwargs)))
+                cwd = Path(kwargs["cwd"])
+                if "--package-lock-only" in command:
+                    (cwd / "package-lock.json").write_text(
+                        json.dumps({"lockfileVersion": 3, "packages": {}}),
+                        encoding="utf-8",
+                    )
+                elif "ci" in command:
+                    installed = cwd / "node_modules" / "scratch-vm"
+                    installed.mkdir(parents=True, exist_ok=True)
+                    (installed / "package.json").write_text(
+                        json.dumps({"name": "scratch-vm", "version": "1.2.3"}),
+                        encoding="utf-8",
+                    )
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="ok\\n", stderr=""
+                )
+
+            def fake_appcontainer(**kwargs):
+                sandbox_calls.append(dict(kwargs))
+                return subprocess.CompletedProcess(
+                    [kwargs["executable"], *kwargs["arguments"]],
+                    0,
+                    stdout="sandboxed rebuild ok\\n",
+                    stderr="",
+                )
+
+            def fake_which(name):
+                return {
+                    "node": str(node_path),
+                    "npm": str(npm_cmd),
+                }.get(name)
+
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+                "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "1",
+                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX": "appcontainer",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.sys, "platform", "win32"
+            ), patch.object(
+                LEGACY.shutil, "which", side_effect=fake_which
+            ), patch.object(
+                LEGACY.subprocess, "run", side_effect=fake_run
+            ), patch.object(
+                LEGACY, "_run_windows_appcontainer_process", side_effect=fake_appcontainer,
+                create=True,
+            ):
+                result = client.setup(install=True)
+
+            self.assertTrue(result["npm_installed"])
+            self.assertTrue(result["npm_lifecycle_scripts_enabled"])
+            self.assertTrue(result["npm_lifecycle_scripts_sandboxed"])
+            self.assertEqual(
+                result["npm_lifecycle_scripts_sandbox_policy"],
+                "windows_appcontainer_network_isolated",
+            )
+            self.assertEqual(len(commands), 2)
+            ci_command = next(command for command, _ in commands if "ci" in command)
+            self.assertIn("--ignore-scripts", ci_command)
+            self.assertEqual(len(sandbox_calls), 1)
+
+            sandbox = sandbox_calls[0]
+            toolchain = Path(sandbox["executable"]).parent
+            copied_npm_cli = Path(sandbox["arguments"][0])
+            self.assertEqual(toolchain.name, "toolchain")
+            self.assertTrue((toolchain / "node.exe").is_file())
+            self.assertTrue(copied_npm_cli.is_file())
+            self.assertEqual(copied_npm_cli.parent.parent, toolchain / "npm")
+            self.assertEqual(
+                sandbox["arguments"][1:],
+                ["rebuild", "--offline", "--no-audit", "--no-fund"],
+            )
+            working = Path(sandbox["working_directory"])
+            self.assertEqual(Path(sandbox["readable_directories"]), working)
+            self.assertEqual(
+                Path(sandbox["writable_directories"][0]),
+                working / "node_modules",
+            )
+            self.assertEqual(
+                Path(sandbox["recursive_readable_directories"][0]),
+                toolchain,
+            )
+
+    def test_appcontainer_mode_fails_closed_on_non_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            client = LEGACY.NodeSidecarClient(str(Path(td) / "runtime"))
+            env = {
+                "SCRATCH_MCP_SCRATCH_VM_VERSION": "1.2.3",
+                "SCRATCH_MCP_PACKAGER_VERSION": "2.3.4",
+                "SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS": "1",
+                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX": "appcontainer",
+            }
+            with patch.dict("os.environ", env, clear=False), patch.object(
+                LEGACY.sys, "platform", "linux"
+            ), patch.object(LEGACY.subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "Windows AppContainer"):
+                    client.setup(install=True)
+            run.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
