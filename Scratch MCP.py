@@ -4791,11 +4791,10 @@ class NodeSidecarClient:
                     try:
                         toolchain_path = toolchain_anchor.path
 
-                        # Copy only the small Node runtime surface into private
-                        # staging. The trusted npm package stays in its exact,
-                        # validated host installation and receives a temporary
-                        # read-only AppContainer grant; this avoids copying its
-                        # large dependency tree or exposing the toolcache parent.
+                        # Copy Node's small runtime files into private staging.
+                        # The npm package is copied by the process helper into an
+                        # empty read-only ACL root, so its children inherit the
+                        # AppContainer read ACE at creation time.
                         copied_node_files = []
                         for source in windows_node_path.parent.iterdir():
                             try:
@@ -4816,28 +4815,13 @@ class NodeSidecarClient:
                                 shutil.copy2(source, destination)
                                 copied_node_files.append(str(destination))
 
-                        # Reject links/junctions before temporarily granting read
-                        # access to the exact npm package tree. No npm directory
-                        # or ancestor receives write permission.
-                        for current, directories, filenames in os.walk(
-                            windows_npm_root, topdown=True, followlinks=False
-                        ):
-                            for entry_name in [*directories, *filenames]:
-                                entry_path = pathlib.Path(current) / entry_name
-                                metadata = entry_path.lstat()
-                                if (
-                                    stat_lib.S_ISLNK(metadata.st_mode)
-                                    or getattr(metadata, "st_file_attributes", 0) & 0x400
-                                ):
-                                    raise RuntimeError(
-                                        "Refusing a reparse point in the host npm installation: "
-                                        + entry_name
-                                    )
                         copied_node = toolchain_path / windows_node_path.name
+                        copied_npm_root = toolchain_path / "npm-package"
+                        copied_npm_cli = copied_npm_root / "bin" / "npm-cli.js"
                         if (
                             not copied_node.is_file()
                             or not (toolchain_path / "node.exe").is_file()
-                            or not windows_npm_cli.is_file()
+                            or copied_npm_root.exists()
                         ):
                             raise RuntimeError(
                                 "The AppContainer Node/npm runtime inputs are incomplete."
@@ -4847,7 +4831,7 @@ class NodeSidecarClient:
                             lifecycle_proc = _run_windows_appcontainer_process(
                                 executable=str(copied_node),
                                 arguments=[
-                                    str(windows_npm_cli),
+                                    str(copied_npm_cli),
                                     "rebuild",
                                     "--offline",
                                     "--no-audit",
@@ -4859,14 +4843,10 @@ class NodeSidecarClient:
                                 readable_files=[
                                     str(staging_path / "package.json"),
                                     str(staging_path / "package-lock.json"),
-                                    str(windows_npm_root / "package.json"),
-                                    str(windows_npm_cli),
                                     *copied_node_files,
                                 ],
-                                recursive_readable_directories=[
-                                    str(windows_npm_root / "bin"),
-                                    str(windows_npm_root / "lib"),
-                                    str(windows_npm_root / "node_modules"),
+                                read_only_directory_copies=[
+                                    (str(windows_npm_root), str(copied_npm_root)),
                                 ],
                                 timeout=900,
                             )
