@@ -145,23 +145,21 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             )
             (package / "install.js").write_text(install_script, encoding="utf-8")
 
-            # Keep Node's executable and DLLs in private staging. The small
-            # npm-compatible runtime fixture is copied by the helper after an empty
-            # destination receives its read-only inheritable AppContainer ACE.
+            # Use the trusted hosted Node executable directly with exact
+            # read-only grants to its regular runtime files. This avoids copying
+            # a large Node binary while exposing no directory listing or writes.
             toolchain = staging / "toolchain"
             toolchain.mkdir()
-            isolated_node_files = []
+            node_runtime_files = []
             for source in node_root.iterdir():
                 metadata = source.lstat()
                 if source.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
                     self.fail(f"Unexpected reparse point in Node runtime: {source.name}")
                 if source.is_file():
-                    destination = toolchain / source.name
-                    shutil.copy2(source, destination)
-                    isolated_node_files.append(str(destination))
-            isolated_node = toolchain / node_path.name
+                    node_runtime_files.append(str(source))
+            isolated_node = node_path
             isolated_npm_cli = npm_runtime_copy / "bin" / "npm-cli.js"
-            self.assertTrue(isolated_node.is_file())
+            self.assertIn(str(node_path), node_runtime_files)
             self.assertFalse(npm_runtime_copy.exists())
 
             # The dispatcher launches the install hook as a child Node process,
@@ -172,7 +170,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 os.environ, {"SCRATCH_MCP_HOST_SECRET": "host-only-secret"}
             ):
                 result = run_windows_appcontainer_process(
-                    executable=str(isolated_node),
+                    executable=str(node_path),
                     arguments=[
                         str(isolated_npm_cli),
                         "rebuild",
@@ -186,7 +184,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                     readable_files=[
                         str(staging / "package.json"),
                         str(staging / "package-lock.json"),
-                        *isolated_node_files,
+                        *node_runtime_files,
                     ],
                     read_only_directory_copies=[
                         (str(npm_source), str(npm_runtime_copy)),
