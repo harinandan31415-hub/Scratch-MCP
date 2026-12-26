@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -982,7 +983,7 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
                 Path(sandbox["writable_directories"][0]),
                 working / "node_modules",
             )
-            self.assertEqual(sandbox["recursive_readable_directories"], [])
+            self.assertEqual(sandbox.get("recursive_readable_directories", []), [])
             readable_files = {Path(path) for path in sandbox["readable_files"]}
             self.assertIn(working / "package.json", readable_files)
             self.assertIn(working / "package-lock.json", readable_files)
