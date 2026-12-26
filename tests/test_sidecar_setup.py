@@ -893,19 +893,30 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
 
             def fake_appcontainer(**kwargs):
                 captured = dict(kwargs)
-                captured["toolchain_node_was_present"] = Path(
-                    kwargs["executable"]
-                ).is_file()
-                captured["toolchain_npm_cli_was_present"] = Path(
-                    kwargs["arguments"][0]
-                ).is_file()
-                sandbox_calls.append(captured)
-                return subprocess.CompletedProcess(
-                    [kwargs["executable"], *kwargs["arguments"]],
-                    0,
-                    stdout="sandboxed rebuild ok\\n",
-                    stderr="",
-                )
+                copied_tree = Path(kwargs["read_only_directory_copies"][0][1])
+                try:
+                    shutil.copytree(
+                        kwargs["read_only_directory_copies"][0][0],
+                        copied_tree,
+                        dirs_exist_ok=True,
+                        copy_function=shutil.copyfile,
+                    )
+                    captured["toolchain_node_was_present"] = Path(
+                        kwargs["executable"]
+                    ).is_file()
+                    captured["toolchain_npm_cli_was_present"] = Path(
+                        kwargs["arguments"][0]
+                    ).is_file()
+                    sandbox_calls.append(captured)
+                    return subprocess.CompletedProcess(
+                        [kwargs["executable"], *kwargs["arguments"]],
+                        0,
+                        stdout="sandboxed rebuild ok\\n",
+                        stderr="",
+                    )
+                finally:
+                    if copied_tree.exists():
+                        shutil.rmtree(copied_tree)
 
             def fake_which(name):
                 return {
@@ -945,14 +956,19 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
 
             sandbox = sandbox_calls[0]
             toolchain = Path(sandbox["executable"]).parent
-            trusted_npm_cli = Path(sandbox["arguments"][0])
+            copied_npm_root = toolchain / "npm-package"
+            copied_npm_cli = Path(sandbox["arguments"][0])
             self.assertEqual(toolchain.name, "toolchain")
             self.assertEqual(Path(sandbox["executable"]).name, "node.exe")
             self.assertTrue(sandbox["toolchain_node_was_present"])
             self.assertTrue(sandbox["toolchain_npm_cli_was_present"])
-            self.assertEqual(trusted_npm_cli, npm_cli.resolve())
-            self.assertTrue(trusted_npm_cli.is_file())
-            self.assertFalse(trusted_npm_cli.is_relative_to(toolchain))
+            self.assertEqual(copied_npm_cli, copied_npm_root / "bin" / "npm-cli.js")
+            self.assertFalse(copied_npm_root.exists())
+            self.assertEqual(
+                [(Path(source), Path(destination)) for source, destination in sandbox["read_only_directory_copies"]],
+                [(npm_root, copied_npm_root)],
+            )
+            self.assertFalse(copied_npm_cli.is_relative_to(npm_root))
             self.assertEqual(
                 sandbox["arguments"][1:],
                 ["rebuild", "--offline", "--no-audit", "--no-fund"],
@@ -966,17 +982,12 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
                 Path(sandbox["writable_directories"][0]),
                 working / "node_modules",
             )
-            self.assertEqual(
-                [Path(path) for path in sandbox["recursive_readable_directories"]],
-                [
-                    npm_root / "bin",
-                    npm_root / "lib",
-                    npm_root / "node_modules",
-                ],
-            )
+            self.assertEqual(sandbox["recursive_readable_directories"], [])
             readable_files = {Path(path) for path in sandbox["readable_files"]}
-            self.assertIn(npm_root / "package.json", readable_files)
-            self.assertIn(npm_cli, readable_files)
+            self.assertIn(working / "package.json", readable_files)
+            self.assertIn(working / "package-lock.json", readable_files)
+            self.assertNotIn(npm_cli, readable_files)
+            self.assertNotIn(npm_root / "package.json", readable_files)
 
     def test_appcontainer_mode_fails_closed_on_non_windows(self) -> None:
         with tempfile.TemporaryDirectory() as td:
