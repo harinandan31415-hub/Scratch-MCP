@@ -677,6 +677,70 @@ def _windows_delete_appcontainer_profile(profile_name: str, sid, advapi32, usere
         )
 
 
+def _copy_appcontainer_read_only_directory(
+    source: pathlib.Path,
+    destination: pathlib.Path,
+) -> None:
+    """Copy a validated runtime tree into an already ACL-protected directory.
+
+    Entry validation and copying share one traversal. New child directories and
+    files inherit the destination root's read-only AppContainer ACE at creation.
+    Symlinks, Windows reparse points, and special files are rejected.
+    """
+    with os.scandir(source) as entries:
+        for entry in entries:
+            source_entry = pathlib.Path(entry.path)
+            destination_entry = destination / entry.name
+            try:
+                metadata = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise ProcessSandboxError(
+                    f"Cannot inspect an AppContainer copy source entry: {source_entry}"
+                ) from exc
+            if (
+                stat.S_ISLNK(metadata.st_mode)
+                or getattr(metadata, "st_file_attributes", 0) & 0x400
+            ):
+                raise ProcessSandboxError(
+                    f"Refusing a link or reparse point in the AppContainer copy source: {source_entry}"
+                )
+            if stat.S_ISDIR(metadata.st_mode):
+                try:
+                    destination_entry.mkdir(exist_ok=False)
+                    destination_info = destination_entry.lstat()
+                except OSError as exc:
+                    raise ProcessSandboxError(
+                        f"Cannot create an AppContainer runtime directory: {destination_entry}"
+                    ) from exc
+                if (
+                    not stat.S_ISDIR(destination_info.st_mode)
+                    or stat.S_ISLNK(destination_info.st_mode)
+                    or getattr(destination_info, "st_file_attributes", 0) & 0x400
+                ):
+                    raise ProcessSandboxError(
+                        f"Refusing an unsafe AppContainer runtime directory: {destination_entry}"
+                    )
+                _copy_appcontainer_read_only_directory(
+                    source_entry,
+                    destination_entry,
+                )
+            elif stat.S_ISREG(metadata.st_mode):
+                try:
+                    shutil.copyfile(
+                        source_entry,
+                        destination_entry,
+                        follow_symlinks=False,
+                    )
+                except OSError as exc:
+                    raise ProcessSandboxError(
+                        f"Cannot copy an AppContainer runtime file: {source_entry}"
+                    ) from exc
+            else:
+                raise ProcessSandboxError(
+                    f"Refusing a special file in the AppContainer copy source: {source_entry}"
+                )
+
+
 def run_windows_appcontainer_process(
     *,
     executable: str,
@@ -797,31 +861,9 @@ def run_windows_appcontainer_process(
             raise ProcessSandboxError("AppContainer read-only copy destinations must be unique.")
         seen_copy_destinations.add(destination_key)
 
-        # The copy source is host-selected trusted runtime data. Reject every
-        # link/reparse point and special file before copying it into the private
-        # read-only tree so a lifecycle hook cannot follow a redirected entry.
-        for current, directories, filenames in os.walk(
-            source, topdown=True, followlinks=False
-        ):
-            for entry_name in [*directories, *filenames]:
-                entry_path = pathlib.Path(current) / entry_name
-                try:
-                    metadata = entry_path.lstat()
-                except OSError as exc:
-                    raise ProcessSandboxError(
-                        f"Cannot inspect an AppContainer copy source entry: {entry_path}"
-                    ) from exc
-                if (
-                    stat.S_ISLNK(metadata.st_mode)
-                    or getattr(metadata, "st_file_attributes", 0) & 0x400
-                    or not (
-                        stat.S_ISDIR(metadata.st_mode)
-                        or stat.S_ISREG(metadata.st_mode)
-                    )
-                ):
-                    raise ProcessSandboxError(
-                        f"Refusing a link, reparse point, or special AppContainer copy entry: {entry_path}"
-                    )
+        # Validate entries as they are copied below. This keeps the trusted
+        # runtime tree to one traversal instead of a full pre-scan followed by
+        # a second traversal to copy it.
         read_only_copy_specs.append((source, destination))
 
     if not executable_path.is_file():
@@ -998,12 +1040,7 @@ def run_windows_appcontainer_process(
         with _windows_appcontainer_path_grants(sid, grants.values()):
             try:
                 for source, destination in read_only_copy_specs:
-                    shutil.copytree(
-                        source,
-                        destination,
-                        dirs_exist_ok=True,
-                        copy_function=shutil.copyfile,
-                    )
+                    _copy_appcontainer_read_only_directory(source, destination)
                 completed = _windows_launch_appcontainer_process(
                     executable_path=executable_path,
                     arguments=list(arguments),
