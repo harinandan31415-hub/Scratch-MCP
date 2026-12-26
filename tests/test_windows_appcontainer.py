@@ -128,6 +128,16 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                     metadata = entry.lstat()
                     if entry.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
                         self.fail(f"Unexpected reparse point in npm runtime: {entry}")
+            npm_read_roots = [
+                npm_root / "bin",
+                npm_root / "lib",
+                npm_root / "node_modules",
+            ]
+            for runtime_directory in npm_read_roots:
+                self.assertTrue(
+                    runtime_directory.is_dir(),
+                    f"Required npm runtime directory is missing: {runtime_directory}",
+                )
             isolated_node = toolchain / node_path.name
             isolated_npm_cli = npm_cli
             self.assertTrue(isolated_node.is_file())
@@ -155,9 +165,13 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                     readable_files=[
                         str(staging / "package.json"),
                         str(staging / "package-lock.json"),
+                        str(npm_root / "package.json"),
+                        str(npm_cli),
                         *isolated_node_files,
                     ],
-                    recursive_readable_directories=[str(npm_root)],
+                    recursive_readable_directories=[
+                        str(path) for path in npm_read_roots
+                    ],
                     timeout=90,
                 )
 
