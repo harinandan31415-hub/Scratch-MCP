@@ -3,8 +3,10 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -14,6 +16,7 @@ if str(SRC) not in sys.path:
 from scratch_mcp.security.process import (  # noqa: E402
     ProcessSandboxError,
     build_linux_bubblewrap_command,
+    _windows_appcontainer_path_grants,
 )
 
 
@@ -269,6 +272,84 @@ class LinuxBubblewrapLiveIntegrationTests(unittest.TestCase):
             )
             self.assertEqual((staging / "result.txt").read_text(encoding="utf-8"), "sandbox-ok")
             self.assertEqual(host_file.read_text(encoding="utf-8"), "host-only")
+
+
+
+class WindowsAppContainerAclSerializationTests(unittest.TestCase):
+    def test_overlapping_grant_lifetimes_are_serialized(self) -> None:
+        active = 0
+        peak_active = 0
+        state_lock = threading.Lock()
+        first_entered = threading.Event()
+        second_attempting = threading.Event()
+        second_entered = threading.Event()
+        release_first = threading.Event()
+        errors: list[BaseException] = []
+
+        class FakePathGrant:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def __enter__(self):
+                nonlocal active, peak_active
+                with state_lock:
+                    active += 1
+                    peak_active = max(peak_active, active)
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                nonlocal active
+                with state_lock:
+                    active -= 1
+                return False
+
+        def first_worker() -> None:
+            try:
+                with _windows_appcontainer_path_grants(
+                    "test-appcontainer-sid",
+                    [(Path.cwd(), 0x00120089, False, False, True)],
+                ):
+                    first_entered.set()
+                    if not release_first.wait(5):
+                        raise AssertionError("Timed out holding the first ACL grant scope.")
+            except BaseException as exc:
+                errors.append(exc)
+
+        def second_worker() -> None:
+            try:
+                second_attempting.set()
+                with _windows_appcontainer_path_grants(
+                    "test-appcontainer-sid",
+                    [(Path.cwd(), 0x00120089, False, False, True)],
+                ):
+                    second_entered.set()
+            except BaseException as exc:
+                errors.append(exc)
+
+        with patch(
+            "scratch_mcp.security.process._WindowsAppContainerPathGrant",
+            FakePathGrant,
+        ):
+            first = threading.Thread(target=first_worker)
+            second = threading.Thread(target=second_worker)
+            first.start()
+            self.assertTrue(first_entered.wait(2), "The first ACL scope did not start.")
+            second.start()
+            self.assertTrue(second_attempting.wait(2), "The second ACL scope did not start waiting.")
+            try:
+                self.assertFalse(
+                    second_entered.wait(0.15),
+                    "A second run entered while the first run's ACL snapshot was live.",
+                )
+            finally:
+                release_first.set()
+            first.join(5)
+            second.join(5)
+
+        self.assertFalse(first.is_alive(), "The first ACL worker did not finish.")
+        self.assertFalse(second.is_alive(), "The second ACL worker did not finish.")
+        self.assertEqual(errors, [])
+        self.assertEqual(peak_active, 1)
 
 
 if __name__ == "__main__":

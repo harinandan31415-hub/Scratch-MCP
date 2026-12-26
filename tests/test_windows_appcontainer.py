@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +13,7 @@ from pathlib import Path
 from scratch_mcp.security.process import (
     ProcessSandboxError,
     run_windows_appcontainer_process,
+    _windows_appcontainer_acl_lock,
 )
 
 
@@ -192,6 +195,36 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             self.assertEqual(secret.read_text(encoding="utf-8"), "must-not-be-readable")
             with self.assertRaises(socket.timeout):
                 listener.accept()
+
+    def test_acl_mutex_serializes_other_server_processes(self) -> None:
+        source_root = str(Path(__file__).resolve().parents[1] / "src")
+        child_code = (
+            "import sys; sys.path.insert(0, " + json.dumps(source_root) + ")\\n"
+            "import time\\n"
+            "from scratch_mcp.security.process import _windows_appcontainer_acl_lock\\n"
+            "print('ready', flush=True)\\n"
+            "with _windows_appcontainer_acl_lock():\\n"
+            "    print('mutex-acquired', flush=True)\\n"
+        )
+        with _windows_appcontainer_acl_lock():
+            child = subprocess.Popen(
+                [sys.executable, "-c", child_code],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                child.wait(timeout=0.2)
+
+        stdout, stderr = child.communicate(timeout=10)
+        self.assertEqual(
+            child.returncode,
+            0,
+            msg=f"Cross-process ACL mutex child failed: stdout={stdout!r} stderr={stderr!r}",
+        )
+        self.assertEqual(stdout.strip(), "mutex-acquired")
+
 
     def test_rejects_non_windows_execution(self) -> None:
         if os.name == "nt":

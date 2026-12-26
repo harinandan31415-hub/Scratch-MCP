@@ -1,16 +1,20 @@
-"""Linux process-sandbox command construction for untrusted npm lifecycle hooks.
+"""OS-level process sandboxing for untrusted npm lifecycle hooks.
 
-The bubblewrap backend deliberately exposes only the system runtime/toolchain,
-a small read-only set of system configuration files, and one writable staging
-directory. It does not provide a separate host UID or a VM, and it does not
-install a seccomp policy; callers must describe those limitations honestly.
+Linux uses bubblewrap with a minimal read-only toolchain view. Windows uses a
+networkless AppContainer with explicit file grants and coordinated ACL cleanup.
+Neither backend is a VM or a complete host-kernel security boundary.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import stat
 import sys
+import threading
+
+
+_WINDOWS_APPCONTAINER_ACL_LOCAL_LOCK = threading.RLock()
 
 
 class ProcessSandboxError(RuntimeError):
@@ -501,6 +505,95 @@ class _WindowsAppContainerPathGrant:
         return False
 
 
+@contextlib.contextmanager
+def _windows_appcontainer_acl_lock():
+    """Serialize temporary ACL mutations across threads and server processes.
+
+    Path grants snapshot and later restore complete security descriptors.
+    Overlapping runs touching shared npm/toolchain directories can therefore
+    revoke another run's SID or leave an obsolete SID behind. The local lock
+    covers threads; the named mutex coordinates separate server processes.
+    """
+    with _WINDOWS_APPCONTAINER_ACL_LOCAL_LOCK:
+        if os.name != "nt":
+            yield
+            return
+
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [
+            ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR,
+        ]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+        kernel32.ReleaseMutex.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        mutex = kernel32.CreateMutexW(
+            None, False, r"Global\ScratchMCP.AppContainerAclGrant.v1"
+        )
+        if mutex in (None, 0):
+            raise _windows_appcontainer_error(
+                ctypes, "Create the AppContainer ACL coordination mutex"
+            )
+
+        wait_result = kernel32.WaitForSingleObject(mutex, 0xFFFFFFFF)
+        if wait_result == 0x00000080:  # WAIT_ABANDONED: this thread owns the mutex.
+            released = kernel32.ReleaseMutex(mutex)
+            kernel32.CloseHandle(mutex)
+            if not released:
+                raise _windows_appcontainer_error(
+                    ctypes, "Release an abandoned AppContainer ACL mutex"
+                )
+            raise ProcessSandboxError(
+                "The Windows AppContainer ACL mutex was abandoned. A previous "
+                "server may have stopped while temporary grants were active; "
+                "refusing to continue because stale directory permissions may remain."
+            )
+        if wait_result != 0:  # WAIT_OBJECT_0
+            error = _windows_appcontainer_error(
+                ctypes, "Wait for the AppContainer ACL coordination mutex"
+            )
+            kernel32.CloseHandle(mutex)
+            raise error
+
+        try:
+            yield
+        finally:
+            release_error = None
+            if not kernel32.ReleaseMutex(mutex):
+                release_error = _windows_appcontainer_error(
+                    ctypes, "Release the AppContainer ACL coordination mutex"
+                )
+            kernel32.CloseHandle(mutex)
+            if release_error is not None and sys.exc_info()[0] is None:
+                raise release_error
+
+
+@contextlib.contextmanager
+def _windows_appcontainer_path_grants(appcontainer_sid, grants):
+    """Keep ACL grants serialized for the complete sandbox process lifetime."""
+    with _windows_appcontainer_acl_lock():
+        with contextlib.ExitStack() as stack:
+            for path, permissions, low_integrity, inherit, is_directory in grants:
+                stack.enter_context(
+                    _WindowsAppContainerPathGrant(
+                        path,
+                        appcontainer_sid,
+                        permissions,
+                        is_directory=is_directory,
+                        low_integrity=low_integrity,
+                        inherit=inherit,
+                    )
+                )
+            yield
+
+
 def _windows_create_appcontainer_profile(profile_name: str):
     import ctypes
     from ctypes import wintypes
@@ -902,16 +995,7 @@ def run_windows_appcontainer_process(
                 else:
                     grants[key] = (parent_path, traversal_access, False, False, True)
 
-        with contextlib.ExitStack() as stack:
-            for path, permissions, low_integrity, inherit, is_directory in grants.values():
-                stack.enter_context(
-                    _WindowsAppContainerPathGrant(
-                        path, sid, permissions,
-                        is_directory=is_directory,
-                        low_integrity=low_integrity,
-                        inherit=inherit,
-                    )
-                )
+        with _windows_appcontainer_path_grants(sid, grants.values()):
             try:
                 for source, destination in read_only_copy_specs:
                     shutil.copytree(
