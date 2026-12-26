@@ -4834,7 +4834,10 @@ class NodeSidecarClient:
                                     "--no-fund",
                                 ],
                                 working_directory=str(staging_path),
-                                readable_directories=[str(staging_path)],
+                                readable_directories=[
+                                    str(staging_path),
+                                    str(windows_node_path.parent),
+                                ],
                                 writable_directories=[str(staged_modules)],
                                 readable_files=[
                                     str(staging_path / "package.json"),
