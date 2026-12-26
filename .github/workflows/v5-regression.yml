@@ -231,7 +231,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Set up Node.js for AppContainer lifecycle integration
+      - name: Set up Node.js for AppContainer process integration
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -242,7 +242,7 @@ jobs:
       - name: Run native Windows filesystem tests
         run: python -m unittest discover -s tests -p "test_windows_path_security.py" -v
 
-      - name: Run Windows AppContainer lifecycle confinement test
+      - name: Run Windows AppContainer process confinement test
         run: python -m unittest discover -s tests -p "test_windows_appcontainer.py" -v
 
       - name: Run shared path-policy tests on Windows

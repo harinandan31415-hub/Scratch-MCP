@@ -106,14 +106,18 @@ socket.connect(port, '127.0.0.1');
                 encoding="utf-8",
             )
 
+            node_runtime_files = [
+                str(path) for path in node_root.iterdir()
+                if path.is_file() and not path.is_symlink()
+            ]
             result = run_windows_appcontainer_process(
                 executable=str(node_path),
                 arguments=[str(probe)],
                 working_directory=str(staging),
                 readable_directories=[str(staging), str(node_root)],
                 writable_directories=[str(modules)],
+                readable_files=node_runtime_files,
                 timeout=20,
-                inherited_environment={"SCRATCH_MCP_HOST_SECRET": "must-not-inherit"},
             )
 
             self.assertEqual(

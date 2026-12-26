@@ -198,29 +198,30 @@ def _windows_appcontainer_hresult_error(operation: str, hresult: int) -> Process
     )
 
 
-class _WindowsAppContainerDirectoryGrant:
-    """Temporarily grant one AppContainer SID access to a verified directory.
+class _WindowsAppContainerPathGrant:
+    """Temporarily grant an AppContainer SID access to one verified filesystem object.
 
-    Security descriptors are read and changed through a retained directory
-    handle. The handle denies delete sharing, so the directory cannot be
-    renamed or replaced while the temporary ACE and integrity label are live.
-    Inheritable ACEs are propagated by Windows to existing children.
+    Security descriptors are read and changed through a retained handle. The
+    handle denies delete sharing, preventing the target from being renamed or
+    replaced while its temporary ACE and integrity label are live. Inheritance
+    is opt-in because Windows propagates inherited ACEs to existing descendants.
     """
 
     def __init__(
         self,
-        directory: pathlib.Path,
+        target: pathlib.Path,
         appcontainer_sid,
         permissions: int,
         *,
+        is_directory: bool = True,
         low_integrity: bool = False,
-        inherit: bool = True,
+        inherit: bool = False,
     ) -> None:
         import ctypes
         from ctypes import wintypes
 
         if os.name != "nt":
-            raise ProcessSandboxError("Windows AppContainer directory grants require Windows.")
+            raise ProcessSandboxError("Windows AppContainer ACL grants require Windows.")
 
         self._ctypes = ctypes
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -262,22 +263,30 @@ class _WindowsAppContainerDirectoryGrant:
 
         try:
             try:
-                canonical = pathlib.Path(directory).resolve(strict=True)
+                canonical = pathlib.Path(target).resolve(strict=True)
             except (OSError, RuntimeError) as exc:
                 raise ProcessSandboxError(
-                    f"Cannot resolve AppContainer directory {directory!s}."
+                    f"Cannot resolve AppContainer access target {target!s}."
                 ) from exc
-            if not canonical.is_absolute() or not canonical.is_dir():
+            if not canonical.is_absolute():
+                raise ProcessSandboxError(f"AppContainer access target is not absolute: {canonical}")
+            if is_directory != canonical.is_dir():
                 raise ProcessSandboxError(
-                    f"AppContainer access target is not an existing directory: {canonical}"
+                    f"AppContainer access target has the wrong object type: {canonical}"
                 )
+            if low_integrity and not is_directory:
+                raise ProcessSandboxError("Low-integrity labels can only be set on directories.")
+            if inherit and not is_directory:
+                raise ProcessSandboxError("ACL inheritance can only be enabled on directories.")
 
             desired_access = 0x00020000 | 0x00040000 | 0x00000080 | 0x00100000
             if low_integrity:
                 # LABEL_SECURITY_INFORMATION requires WRITE_OWNER on the handle.
                 desired_access |= 0x00080000
             share_mode = 0x00000001 | 0x00000002  # FILE_SHARE_READ | FILE_SHARE_WRITE
-            flags = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            flags = 0x00200000  # OPEN_REPARSE_POINT
+            if is_directory:
+                flags |= 0x02000000  # BACKUP_SEMANTICS
             self._kernel32.CreateFileW.argtypes = [
                 wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
                 ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
@@ -302,9 +311,11 @@ class _WindowsAppContainerDirectoryGrant:
                 handle, 9, ctypes.byref(info), ctypes.sizeof(info)
             ):
                 raise _windows_appcontainer_error(ctypes, "Verify AppContainer ACL target")
-            if not (info.FileAttributes & 0x10) or (info.FileAttributes & 0x400):
+            is_reparse_point = bool(info.FileAttributes & 0x400)
+            is_target_directory = bool(info.FileAttributes & 0x10)
+            if is_reparse_point or is_target_directory != is_directory:
                 raise ProcessSandboxError(
-                    f"Refusing a non-directory or reparse-point AppContainer ACL target: {canonical}"
+                    f"Refusing a reparse-point or wrong-type AppContainer ACL target: {canonical}"
                 )
 
             self._advapi32.GetSecurityInfo.argtypes = [
@@ -580,16 +591,18 @@ def run_windows_appcontainer_process(
     working_directory: str,
     readable_directories: list[str] | tuple[str, ...],
     writable_directories: list[str] | tuple[str, ...],
+    readable_files: list[str] | tuple[str, ...] = (),
+    recursive_readable_directories: list[str] | tuple[str, ...] = (),
     timeout: float = 900,
-    inherited_environment: dict[str, str] | None = None,
 ) -> "subprocess.CompletedProcess[str]":
     """Run a trusted host-selected command in a temporary networkless AppContainer.
 
-    The AppContainer receives no capabilities. It can read the explicitly
-    listed directories and write only the explicitly listed writable trees.
-    Those writes are granted with a temporary package-SID DACL ACE and a low
-    mandatory-integrity label. The original security descriptors are restored
-    before the profile is deleted. A Job Object bounds the process tree and
+    The AppContainer receives no capabilities. Direct read-only roots and files
+    receive non-inheritable grants; recursive read grants and writable trees are
+    opt-in because Windows propagates inherited ACEs to existing descendants.
+    Writable trees receive a temporary package-SID DACL ACE and low-integrity
+    label. Original security descriptors are restored before profile deletion.
+    A Job Object bounds the process tree and
     kills descendants when the command exits or times out.
 
     This is an AppContainer boundary, not a VM or a separate user account.
@@ -616,20 +629,34 @@ def run_windows_appcontainer_process(
         working_path = pathlib.Path(working_directory).resolve(strict=True)
         read_paths = [pathlib.Path(item).resolve(strict=True) for item in readable_directories]
         write_paths = [pathlib.Path(item).resolve(strict=True) for item in writable_directories]
+        file_paths = [pathlib.Path(item).resolve(strict=True) for item in readable_files]
+        recursive_read_paths = [
+            pathlib.Path(item).resolve(strict=True) for item in recursive_readable_directories
+        ]
     except (OSError, RuntimeError, TypeError) as exc:
-        raise ProcessSandboxError("An AppContainer executable or directory path is unavailable.") from exc
+        raise ProcessSandboxError("An AppContainer executable or access path is unavailable.") from exc
 
     if not executable_path.is_file():
         raise ProcessSandboxError("The AppContainer executable is not a regular file.")
-    for path in [working_path, *read_paths, *write_paths]:
+    for path in [working_path, *read_paths, *write_paths, *recursive_read_paths]:
         if not path.is_dir():
             raise ProcessSandboxError(f"AppContainer access target is not a directory: {path}")
-    if not any(working_path == root or working_path.is_relative_to(root) for root in read_paths):
+    for path in file_paths:
+        if not path.is_file():
+            raise ProcessSandboxError(f"AppContainer readable file is not a regular file: {path}")
+    directory_roots = [*read_paths, *recursive_read_paths]
+    if not any(working_path == root or working_path.is_relative_to(root) for root in directory_roots):
         raise ProcessSandboxError("The AppContainer working directory is not covered by a read grant.")
-    if not any(executable_path.parent == root or executable_path.parent.is_relative_to(root) for root in read_paths):
-        raise ProcessSandboxError("The AppContainer executable is not covered by a read grant.")
+    executable_is_readable = (
+        executable_path in file_paths
+        or any(executable_path == root or executable_path.is_relative_to(root) for root in recursive_read_paths)
+    )
+    if not executable_is_readable:
+        raise ProcessSandboxError("The AppContainer executable is not covered by a file or recursive read grant.")
+    if not any(executable_path.parent == root or executable_path.parent.is_relative_to(root) for root in directory_roots):
+        raise ProcessSandboxError("The AppContainer executable parent is not covered by a directory read grant.")
     for path in write_paths:
-        if not any(path == root or path.is_relative_to(root) for root in read_paths):
+        if not any(path == root or path.is_relative_to(root) for root in directory_roots):
             raise ProcessSandboxError("Every AppContainer write directory must be beneath a read-granted directory.")
 
     system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
@@ -684,25 +711,38 @@ def run_windows_appcontainer_process(
             "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
             "CI": "true",
         }
-        # A host-provided environment is deliberately ignored. It may contain
-        # registry tokens, cloud credentials, or other values irrelevant to npm.
-        _ = inherited_environment
-        del _
+        # The host environment is never inherited; it may contain registry
+        # tokens, cloud credentials, or other values irrelevant to npm.
 
-        # The Win32 loader and Node's realpath implementation inspect each
-        # path component from the volume root. Grant traversal + attributes on
-        # ancestors only (no directory listing and no inheritance), then grant
-        # read/execute or write access on the explicit roots below.
-        grants: dict[str, tuple[pathlib.Path, int, bool, bool]] = {}
+        # Avoid inheritable ACLs on large read-only installations: Windows
+        # propagates them through all existing descendants when SetSecurityInfo
+        # updates a parent DACL. Read roots and runtime files are granted
+        # directly; inherited ACEs are used only for the explicit writable
+        # package tree or deliberately requested recursive read roots.
+        grants: dict[str, tuple[pathlib.Path, int, bool, bool, bool]] = {}
         read_execute = 0x00120089 | 0x001200A0  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
         for path in read_paths:
             key = str(path).casefold()
             current = grants.get(key)
             grants[key] = (
-                path,
-                read_execute | (current[1] if current else 0),
-                bool(current and current[2]),
-                True,
+                path, read_execute | (current[1] if current else 0),
+                bool(current and current[2]), False, True,
+            )
+        for path in recursive_read_paths:
+            key = str(path).casefold()
+            current = grants.get(key)
+            grants[key] = (
+                path, read_execute | (current[1] if current else 0),
+                bool(current and current[2]), True, True,
+            )
+        for path in file_paths:
+            key = str(path).casefold()
+            current = grants.get(key)
+            if current and not current[4]:
+                raise ProcessSandboxError(f"Conflicting AppContainer file/directory grant: {path}")
+            grants[key] = (
+                path, read_execute | (current[1] if current else 0),
+                bool(current and current[2]), False, False,
             )
         # Keep read permissions on each writable tree, then add only the file
         # and subdirectory operations npm rebuild needs. Do not grant WRITE_DAC
@@ -718,30 +758,40 @@ def run_windows_appcontainer_process(
             key = str(path).casefold()
             current = grants.get(key)
             grants[key] = (
-                path,
-                write_access | (current[1] if current else 0),
-                True,
-                True,
+                path, write_access | (current[1] if current else 0),
+                True, True, True,
             )
 
         traversal_access = 0x00000020 | 0x00000080 | 0x00100000  # TRAVERSE | READ_ATTRIBUTES | SYNCHRONIZE
-        for path in (*read_paths, *write_paths):
+        for path in (*read_paths, *recursive_read_paths, *write_paths):
             for parent_path in path.parents:
                 key = str(parent_path).casefold()
                 current = grants.get(key)
                 if current:
                     grants[key] = (
                         current[0], current[1] | traversal_access,
-                        current[2], current[3],
+                        current[2], current[3], current[4],
                     )
                 else:
-                    grants[key] = (parent_path, traversal_access, False, False)
+                    grants[key] = (parent_path, traversal_access, False, False, True)
+        for path in file_paths:
+            for parent_path in path.parents:
+                key = str(parent_path).casefold()
+                current = grants.get(key)
+                if current:
+                    grants[key] = (
+                        current[0], current[1] | traversal_access,
+                        current[2], current[3], current[4],
+                    )
+                else:
+                    grants[key] = (parent_path, traversal_access, False, False, True)
 
         with contextlib.ExitStack() as stack:
-            for path, permissions, low_integrity, inherit in grants.values():
+            for path, permissions, low_integrity, inherit, is_directory in grants.values():
                 stack.enter_context(
-                    _WindowsAppContainerDirectoryGrant(
+                    _WindowsAppContainerPathGrant(
                         path, sid, permissions,
+                        is_directory=is_directory,
                         low_integrity=low_integrity,
                         inherit=inherit,
                     )
