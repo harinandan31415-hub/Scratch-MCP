@@ -961,7 +961,6 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             copied_npm_cli = Path(sandbox["arguments"][0])
             self.assertEqual(toolchain.name, "toolchain")
             self.assertEqual(Path(sandbox["executable"]), node_path)
-            self.assertEqual(toolchain.parent, working if "working" in locals() else toolchain.parent)
             self.assertTrue(sandbox["toolchain_node_was_present"])
             self.assertTrue(sandbox["toolchain_npm_cli_was_present"])
             self.assertEqual(copied_npm_cli, copied_npm_root / "bin" / "npm-cli.js")
@@ -988,6 +987,7 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             readable_files = {Path(path) for path in sandbox["readable_files"]}
             self.assertIn(working / "package.json", readable_files)
             self.assertIn(working / "package-lock.json", readable_files)
+            self.assertIn(node_path, readable_files)
             self.assertNotIn(npm_cli, readable_files)
             self.assertNotIn(npm_root / "package.json", readable_files)
 
