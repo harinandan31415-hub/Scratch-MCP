@@ -4859,9 +4859,15 @@ class NodeSidecarClient:
                                 readable_files=[
                                     str(staging_path / "package.json"),
                                     str(staging_path / "package-lock.json"),
+                                    str(windows_npm_root / "package.json"),
+                                    str(windows_npm_cli),
                                     *copied_node_files,
                                 ],
-                                recursive_readable_directories=[str(windows_npm_root)],
+                                recursive_readable_directories=[
+                                    str(windows_npm_root / "bin"),
+                                    str(windows_npm_root / "lib"),
+                                    str(windows_npm_root / "node_modules"),
+                                ],
                                 timeout=900,
                             )
                         except _ProcessSandboxError as exc:
