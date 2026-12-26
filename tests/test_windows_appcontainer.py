@@ -107,7 +107,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (npm_bin / "npm-cli.js").write_text(
-                "process.exit(require('../lib/rebuild.js')());\\n",
+                "process.exit(require('../lib/rebuild.js')());\n",
                 encoding="utf-8",
             )
 
