@@ -4478,8 +4478,22 @@ class NodeSidecarClient:
             try:
                 windows_node_path = pathlib.Path(node_executable).resolve(strict=True)
                 npm_command_path = pathlib.Path(npm_executable).resolve(strict=True)
-                windows_npm_root = windows_node_path.parent / "node_modules" / "npm"
+                windows_node_modules = windows_node_path.parent / "node_modules"
+                windows_npm_root = windows_node_modules / "npm"
+                for runtime_directory in (windows_node_modules, windows_npm_root):
+                    metadata = runtime_directory.lstat()
+                    if (
+                        stat_lib.S_ISLNK(metadata.st_mode)
+                        or not stat_lib.S_ISDIR(metadata.st_mode)
+                        or getattr(metadata, "st_file_attributes", 0) & 0x400
+                    ):
+                        raise RuntimeError(
+                            "The Windows AppContainer npm toolchain must not contain "
+                            "a symlink or reparse-point package directory."
+                        )
+                windows_npm_root = windows_npm_root.resolve(strict=True)
                 windows_npm_cli = (windows_npm_root / "bin" / "npm-cli.js").resolve(strict=True)
+                windows_npm_cli.relative_to(windows_npm_root)
             except (OSError, RuntimeError) as exc:
                 raise RuntimeError(
                     "The Windows AppContainer sandbox requires the standard Node.js "
