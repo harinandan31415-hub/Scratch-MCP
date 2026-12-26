@@ -4791,11 +4791,11 @@ class NodeSidecarClient:
                     try:
                         toolchain_path = toolchain_anchor.path
 
-                        # Copy Node's small runtime files into private staging.
-                        # The npm package is copied by the process helper into an
-                        # empty read-only ACL root, so its children inherit the
-                        # AppContainer read ACE at creation time.
-                        copied_node_files = []
+                        # Grant read/execute access to the exact trusted Node
+                        # runtime files in place. Avoid copying the large hosted
+                        # Node executable; the AppContainer receives no directory
+                        # listing or write access to the host toolcache.
+                        node_runtime_files = []
                         for source in windows_node_path.parent.iterdir():
                             try:
                                 metadata = source.lstat()
@@ -4811,17 +4811,13 @@ class NodeSidecarClient:
                                     f"Refusing a reparse-point Node runtime entry: {source.name}"
                                 )
                             if stat_lib.S_ISREG(metadata.st_mode):
-                                destination = toolchain_path / source.name
-                                shutil.copy2(source, destination)
-                                copied_node_files.append(str(destination))
+                                node_runtime_files.append(str(source))
 
-                        copied_node = toolchain_path / windows_node_path.name
                         copied_npm_root = toolchain_path / "npm-package"
                         copied_npm_cli = copied_npm_root / "bin" / "npm-cli.js"
                         if (
-                            not copied_node.is_file()
-                            or not (toolchain_path / "node.exe").is_file()
-                            or copied_npm_root.exists()
+                            copied_npm_root.exists()
+                            or str(windows_node_path) not in node_runtime_files
                         ):
                             raise RuntimeError(
                                 "The AppContainer Node/npm runtime inputs are incomplete."
@@ -4829,7 +4825,7 @@ class NodeSidecarClient:
 
                         try:
                             lifecycle_proc = _run_windows_appcontainer_process(
-                                executable=str(copied_node),
+                                executable=str(windows_node_path),
                                 arguments=[
                                     str(copied_npm_cli),
                                     "rebuild",
@@ -4843,7 +4839,7 @@ class NodeSidecarClient:
                                 readable_files=[
                                     str(staging_path / "package.json"),
                                     str(staging_path / "package-lock.json"),
-                                    *copied_node_files,
+                                    *node_runtime_files,
                                 ],
                                 read_only_directory_copies=[
                                     (str(windows_npm_root), str(copied_npm_root)),
