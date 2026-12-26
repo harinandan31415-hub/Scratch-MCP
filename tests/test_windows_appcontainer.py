@@ -188,12 +188,11 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
     def test_acl_mutex_serializes_other_server_processes(self) -> None:
         source_root = str(Path(__file__).resolve().parents[1] / "src")
         child_code = (
-            "import sys; sys.path.insert(0, " + json.dumps(source_root) + ")\\n"
-            "import time\\n"
-            "from scratch_mcp.security.process import _windows_appcontainer_acl_lock\\n"
-            "print('ready', flush=True)\\n"
-            "with _windows_appcontainer_acl_lock():\\n"
-            "    print('mutex-acquired', flush=True)\\n"
+            "import sys; sys.path.insert(0, " + json.dumps(source_root) + ")\n"
+            "from scratch_mcp.security.process import _windows_appcontainer_acl_lock\n"
+            "print('ready', flush=True)\n"
+            "with _windows_appcontainer_acl_lock():\n"
+            "    print('mutex-acquired', flush=True)\n"
         )
         with _windows_appcontainer_acl_lock():
             child = subprocess.Popen(
