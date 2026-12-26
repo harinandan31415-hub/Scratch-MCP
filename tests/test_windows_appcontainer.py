@@ -116,9 +116,9 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                     self.fail(f"Unexpected reparse point in Node runtime: {source.name}")
                 if source.is_file():
                     shutil.copy2(source, toolchain / source.name)
-            shutil.copytree(npm_root, toolchain / "npm")
+            shutil.copytree(npm_root, toolchain / "npm-package")
             isolated_node = toolchain / node_path.name
-            isolated_npm_cli = toolchain / "npm" / "bin" / "npm-cli.js"
+            isolated_npm_cli = toolchain / "npm-package" / "bin" / "npm-cli.js"
             self.assertTrue(isolated_node.is_file())
             self.assertTrue(isolated_npm_cli.is_file())
 
