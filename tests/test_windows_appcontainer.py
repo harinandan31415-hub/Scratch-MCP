@@ -179,7 +179,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                         "--no-fund",
                     ],
                     working_directory=str(staging),
-                    readable_directories=[str(staging)],
+                    readable_directories=[str(staging), str(node_root)],
                     writable_directories=[str(modules)],
                     readable_files=[
                         str(staging / "package.json"),
