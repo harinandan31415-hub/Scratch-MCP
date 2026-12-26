@@ -849,7 +849,7 @@ class SidecarSetupTests(unittest.TestCase):
 
 
 class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
-    def test_appcontainer_mode_runs_offline_rebuild_with_private_toolchain(self) -> None:
+    def test_appcontainer_mode_runs_offline_rebuild_with_readonly_npm_tree(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             node_root = root / "node"
@@ -943,13 +943,14 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
 
             sandbox = sandbox_calls[0]
             toolchain = Path(sandbox["executable"]).parent
-            copied_npm_cli = Path(sandbox["arguments"][0])
+            trusted_npm_cli = Path(sandbox["arguments"][0])
             self.assertEqual(toolchain.name, "toolchain")
             self.assertEqual(Path(sandbox["executable"]).name, "node.exe")
             self.assertTrue(sandbox["toolchain_node_was_present"])
             self.assertTrue(sandbox["toolchain_npm_cli_was_present"])
-            self.assertEqual(copied_npm_cli.name, "npm-cli.js")
-            self.assertEqual(copied_npm_cli.parent.parent.name, "npm")
+            self.assertEqual(trusted_npm_cli, npm_cli.resolve())
+            self.assertTrue(trusted_npm_cli.is_file())
+            self.assertFalse(trusted_npm_cli.is_relative_to(toolchain))
             self.assertEqual(
                 sandbox["arguments"][1:],
                 ["rebuild", "--offline", "--no-audit", "--no-fund"],
@@ -965,7 +966,7 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             )
             self.assertEqual(
                 Path(sandbox["recursive_readable_directories"][0]),
-                toolchain,
+                npm_root,
             )
 
     def test_appcontainer_mode_fails_closed_on_non_windows(self) -> None:
