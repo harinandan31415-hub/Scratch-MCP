@@ -74,6 +74,8 @@ if (!stageWriteDenied) process.exit(43);
 // Prove the child passed its confined filesystem and environment checks.
 fs.writeFileSync(marker, 'child-pre-network-ok');
 
+fs.writeFileSync(marker, 'network-attempt-started');
+
 const socket = new net.Socket();
 let finished = false;
 const finishBlocked = () => {
@@ -96,20 +98,29 @@ socket.connect(port, '127.0.0.1');
 """
             probe = staging / "appcontainer-probe.js"
             probe.write_text(
-                "const { spawnSync } = require('child_process');\n"
-                f"const code = {repr(child_code)};\n"
-                "const child = spawnSync(process.execPath, ['-e', code, "
+                "const { spawn } = require('child_process');\\n"
+                + "const fs = require('fs');\\n"
+                + f"const code = {repr(child_code)};\\n"
+                + "const marker = " + repr(str(marker)) + ";\\n"
+                + "const child = spawn(process.execPath, ['-e', code, "
                 + repr(str(secret)) + ", "
-                + repr(str(port)) + ", "
-                + repr(str(marker)) + ", "
+                + repr(str(port)) + ", marker, "
                 + repr(str(stage_write_attempt))
-                + "], { encoding: 'utf8', timeout: 5000 });\n"
-                "if (child.error && child.error.code === 'ETIMEDOUT') {\n"
-                + "  if (!require('fs').existsSync(" + repr(str(marker)) + ")) process.exit(53);\n"
-                + "  process.exit(0);\n"
-                + "}\n"
-                "if (child.error) { console.error(child.error); process.exit(51); }\n"
-                "if (child.status !== 0) { console.error(child.stderr); process.exit(child.status || 52); }\n",
+                + "], { stdio: 'inherit', windowsHide: true });\\n"
+                + "const timer = setTimeout(() => {\\n"
+                + "  if (!fs.existsSync(marker)) process.exit(53);\\n"
+                + "  const state = fs.readFileSync(marker, 'utf8');\\n"
+                + "  if (state !== 'network-attempt-started' && state !== 'appcontainer-child-ok') process.exit(54);\\n"
+                + "  // Exit the parent; the outer Job Object terminates any still-blocked child.\\n"
+                + "  process.exit(0);\\n"
+                + "}, 7000);\\n"
+                + "child.once('error', error => { clearTimeout(timer); console.error(error); process.exit(51); });\\n"
+                + "child.once('exit', (status, signal) => {\\n"
+                + "  clearTimeout(timer);\\n"
+                + "  if (status === 0) process.exit(0);\\n"
+                + "  if (status === null) process.exit(52);\\n"
+                + "  process.exit(status);\\n"
+                + "});\\n",
                 encoding="utf-8",
             )
 
@@ -134,7 +145,7 @@ socket.connect(port, '127.0.0.1');
             )
             self.assertIn(
                 marker.read_text(encoding="utf-8"),
-                {"child-pre-network-ok", "appcontainer-child-ok"},
+                {"network-attempt-started", "appcontainer-child-ok"},
             )
             self.assertFalse(stage_write_attempt.exists())
             with self.assertRaises(socket.timeout):
