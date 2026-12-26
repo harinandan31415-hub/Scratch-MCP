@@ -731,7 +731,7 @@ def run_windows_appcontainer_process(
         recursive_read_paths = [
             pathlib.Path(item).resolve(strict=True) for item in recursive_readable_directories
         ]
-    except (OSError, RuntimeError, TypeError) as exc:
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
         raise ProcessSandboxError("An AppContainer executable or access path is unavailable.") from exc
 
     if not isinstance(read_only_directory_copies, (list, tuple)):
@@ -742,7 +742,7 @@ def run_windows_appcontainer_process(
         if (
             not isinstance(item, (list, tuple))
             or len(item) != 2
-            or any(not isinstance(value, str) or not value or "\\x00" in value for value in item)
+            or any(not isinstance(value, str) or not value or "\x00" in value for value in item)
         ):
             raise ProcessSandboxError(
                 "Each AppContainer read-only directory copy must contain source and destination paths."
