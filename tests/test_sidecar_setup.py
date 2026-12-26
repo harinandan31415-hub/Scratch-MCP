@@ -971,7 +971,7 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             with patch.dict("os.environ", env, clear=False), patch.object(
                 LEGACY.sys, "platform", "linux"
             ), patch.object(LEGACY.subprocess, "run") as run:
-                with self.assertRaisesRegex(RuntimeError, "Windows AppContainer"):
+                with self.assertRaisesRegex(RuntimeError, "supported only on Windows"):
                     client.setup(install=True)
             run.assert_not_called()
 
