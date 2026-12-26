@@ -19,14 +19,11 @@ from scratch_mcp.security.process import (
 
 @unittest.skipUnless(os.name == "nt", "Windows AppContainer integration requires Windows.")
 class WindowsAppContainerIntegrationTests(unittest.TestCase):
-    def test_npm_lifecycle_and_child_process_are_confined_without_network(self) -> None:
+    def test_appcontainer_child_process_and_readonly_runtime_are_confined(self) -> None:
         node = shutil.which("node")
         self.assertIsNotNone(node, "Windows AppContainer CI requires Node.js.")
         node_path = Path(node).resolve(strict=True)
         node_root = node_path.parent
-        npm_root = node_root / "node_modules" / "npm"
-        npm_cli = npm_root / "bin" / "npm-cli.js"
-        self.assertTrue(npm_cli.is_file(), "Windows AppContainer CI requires the bundled npm CLI.")
 
         with tempfile.TemporaryDirectory(prefix="scratch-mcp-appcontainer-") as temporary:
             base = Path(temporary)
@@ -43,6 +40,11 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             stage_write_attempt = staging / "host-write-attempt.txt"
             marker = package / "appcontainer-hook-proof.txt"
             npm_runtime_copy = staging / "toolchain" / "npm-package"
+            npm_source = base / "npm-source"
+            npm_bin = npm_source / "bin"
+            npm_lib = npm_source / "lib"
+            npm_bin.mkdir(parents=True)
+            npm_lib.mkdir()
 
             project_name = "scratch-mcp-appcontainer-host"
             (staging / "package.json").write_text(
@@ -82,6 +84,33 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             port = listener.getsockname()[1]
             self.addCleanup(listener.close)
 
+            # A compact npm-compatible dispatcher exercises the runtime-copy
+            # mechanism and inherited child-process restrictions without copying
+            # thousands of files from the hosted runner's global npm installation.
+            # Real npm lifecycle execution and pinned dependencies are separately
+            # covered by the Linux bubblewrap and installer-wiring tests.
+            (npm_source / "package.json").write_text(
+                json.dumps({"name": "scratch-mcp-appcontainer-npm-fixture", "version": "1.0.0"}),
+                encoding="utf-8",
+            )
+            (npm_lib / "rebuild.js").write_text(
+                "const { spawnSync } = require('child_process');\\n"
+                "const path = require('path');\\n"
+                "module.exports = function runRebuild() {\\n"
+                "  const expected = ['rebuild', '--offline', '--no-audit', '--no-fund'];\\n"
+                "  if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(expected)) return 51;\\n"
+                "  const hook = path.join(process.cwd(), 'node_modules', 'scratch-mcp-appcontainer-probe', 'install.js');\\n"
+                "  const child = spawnSync(process.execPath, [hook], { cwd: process.cwd(), env: process.env, stdio: 'inherit' });\\n"
+                "  if (child.error) { console.error(child.error); return 52; }\\n"
+                "  return child.status === null ? 53 : child.status;\\n"
+                "};\\n",
+                encoding="utf-8",
+            )
+            (npm_bin / "npm-cli.js").write_text(
+                "process.exit(require('../lib/rebuild.js')());\\n",
+                encoding="utf-8",
+            )
+
             install_script = (
                 "const fs = require('fs');\n"
                 "const net = require('net');\n"
@@ -109,7 +138,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 + "if (!npmWriteDenied) process.exit(45);\n"
                 + "const socket = new net.Socket();\n"
                 + "socket.once('connect', () => { socket.destroy(); process.exit(44); });\n"
-                + "const passed = () => { fs.writeFileSync(marker, 'appcontainer-npm-hook-ok'); process.exit(0); };\n"
+                + "const passed = () => { fs.writeFileSync(marker, 'appcontainer-child-hook-ok'); process.exit(0); };\n"
                 + "socket.once('error', passed);\n"
                 + "socket.once('timeout', () => { socket.destroy(); passed(); });\n"
                 + "socket.setTimeout(1500);\n"
@@ -117,9 +146,9 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             )
             (package / "install.js").write_text(install_script, encoding="utf-8")
 
-            # Keep Node's executable and DLLs in private staging. The real
-            # npm package is copied by the process helper only after an empty
-            # destination has received its read-only inheritable AppContainer ACE.
+            # Keep Node's executable and DLLs in private staging. The small
+            # npm-compatible runtime fixture is copied by the helper after an empty
+            # destination receives its read-only inheritable AppContainer ACE.
             toolchain = staging / "toolchain"
             toolchain.mkdir()
             isolated_node_files = []
@@ -136,8 +165,8 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             self.assertTrue(isolated_node.is_file())
             self.assertFalse(npm_runtime_copy.exists())
 
-            # The hook is launched by npm through cmd.exe and a child Node
-            # process, so these checks cover inherited AppContainer confinement.
+            # The dispatcher launches the install hook as a child Node process,
+            # so these checks cover inherited AppContainer confinement.
             import unittest.mock
 
             with unittest.mock.patch.dict(
@@ -161,7 +190,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                         *isolated_node_files,
                     ],
                     read_only_directory_copies=[
-                        (str(npm_root), str(npm_runtime_copy)),
+                        (str(npm_source), str(npm_runtime_copy)),
                     ],
                     timeout=90,
                 )
@@ -170,14 +199,14 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 result.returncode,
                 0,
                 msg=(
-                    "AppContainer npm rebuild failed: "
+                    "AppContainer child-process harness failed: "
                     f"stdout={result.stdout!r} stderr={result.stderr!r}"
                 ),
             )
             self.assertEqual(
                 marker.read_text(encoding="utf-8"),
-                "appcontainer-npm-hook-ok",
-                "The install hook must run inside AppContainer with the expected restrictions.",
+                "appcontainer-child-hook-ok",
+                "The child hook must run inside AppContainer with the expected restrictions.",
             )
             self.assertFalse(stage_write_attempt.exists())
             self.assertFalse(npm_runtime_copy.exists())
