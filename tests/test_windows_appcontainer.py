@@ -94,16 +94,16 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (npm_lib / "rebuild.js").write_text(
-                "const { spawnSync } = require('child_process');\\n"
-                "const path = require('path');\\n"
-                "module.exports = function runRebuild() {\\n"
-                "  const expected = ['rebuild', '--offline', '--no-audit', '--no-fund'];\\n"
-                "  if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(expected)) return 51;\\n"
-                "  const hook = path.join(process.cwd(), 'node_modules', 'scratch-mcp-appcontainer-probe', 'install.js');\\n"
-                "  const child = spawnSync(process.execPath, [hook], { cwd: process.cwd(), env: process.env, stdio: 'inherit' });\\n"
-                "  if (child.error) { console.error(child.error); return 52; }\\n"
-                "  return child.status === null ? 53 : child.status;\\n"
-                "};\\n",
+                "const { spawnSync } = require('child_process');\n"
+                "const path = require('path');\n"
+                "module.exports = function runRebuild() {\n"
+                "  const expected = ['rebuild', '--offline', '--no-audit', '--no-fund'];\n"
+                "  if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(expected)) return 51;\n"
+                "  const hook = path.join(process.cwd(), 'node_modules', 'scratch-mcp-appcontainer-probe', 'install.js');\n"
+                "  const child = spawnSync(process.execPath, [hook], { cwd: process.cwd(), env: process.env, stdio: 'inherit' });\n"
+                "  if (child.error) { console.error(child.error); return 52; }\n"
+                "  return child.status === null ? 53 : child.status;\n"
+                "};\n",
                 encoding="utf-8",
             )
             (npm_bin / "npm-cli.js").write_text(
