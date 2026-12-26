@@ -95,6 +95,36 @@ class TransactionOwnershipTests(unittest.TestCase):
                 LEGACY._discard_runtime_session("owner-a", str(project_b))
 
 
+    def test_retired_runtime_session_cannot_be_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "retired.sb3"
+            project.write_bytes(b"project")
+            session = LEGACY._get_runtime_session("owner-retired", str(project))
+            LEGACY._discard_runtime_session("owner-retired", str(project))
+
+            with self.assertRaisesRegex(RuntimeError, "retired or replaced"):
+                with LEGACY._bind_runtime_session(session):
+                    self.fail("A retired runtime session must never be rebound.")
+
+    def test_active_runtime_session_cannot_be_retired_mid_request(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "active.sb3"
+            project.write_bytes(b"project")
+            session = LEGACY._get_runtime_session("owner-active", str(project))
+            key = ("owner-active", str(project.resolve()))
+            try:
+                with LEGACY._bind_runtime_session(session):
+                    LEGACY._discard_runtime_session("owner-active", str(project))
+                    self.assertIs(
+                        LEGACY._RUNTIME_SESSIONS.get(key),
+                        session,
+                        "An active request must retain ownership until it releases the session lock.",
+                    )
+                LEGACY._discard_runtime_session("owner-active", str(project))
+                self.assertNotIn(key, LEGACY._RUNTIME_SESSIONS)
+            finally:
+                LEGACY._discard_runtime_session("owner-active", str(project))
+
     def test_live_vm_component_proxies_are_context_local(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             project = Path(td) / "project.sb3"
