@@ -498,6 +498,7 @@ try:
     from scratch_mcp.security.process import (
         ProcessSandboxError as _ProcessSandboxError,
         build_linux_bubblewrap_command as _build_linux_bubblewrap_command,
+        run_windows_appcontainer_process as _run_windows_appcontainer_process,
     )
     _V5_SECURITY_AVAILABLE = True
     _V5_SECURITY_IMPORT_ERROR = None
@@ -533,6 +534,7 @@ except ImportError as _security_exc:
     _require_trusted_extension_url = None
     _ProcessSandboxError = RuntimeError
     _build_linux_bubblewrap_command = None
+    _run_windows_appcontainer_process = None
 
 
 
@@ -4417,30 +4419,31 @@ class NodeSidecarClient:
         include_packager: bool,
         include_scaffolding: bool,
     ) -> dict[str, Any]:
-        # Lifecycle hooks remain disabled by default. The optional bubblewrap
-        # mode separates network-enabled dependency acquisition from offline
-        # hook execution and fails closed when its Linux prerequisites are absent.
+        # Lifecycle hooks remain disabled by default. Network-enabled
+        # dependency acquisition is separated from offline hook execution:
+        # bubblewrap on Linux and a no-capability AppContainer on Windows.
         allow_npm_lifecycle_scripts = (
             os.environ.get("SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS", "").strip() == "1"
         )
         npm_lifecycle_sandbox_mode = os.environ.get(
             "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX", ""
         ).strip().lower()
-        if npm_lifecycle_sandbox_mode not in {"", "bubblewrap"}:
+        if npm_lifecycle_sandbox_mode not in {"", "bubblewrap", "appcontainer"}:
             raise ValueError(
-                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX must be unset or 'bubblewrap'."
+                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX must be unset, 'bubblewrap', or 'appcontainer'."
             )
         npm_lifecycle_sandbox_enabled = bool(
             install and allow_npm_lifecycle_scripts
-            and npm_lifecycle_sandbox_mode == "bubblewrap"
+            and npm_lifecycle_sandbox_mode in {"bubblewrap", "appcontainer"}
         )
         bubblewrap_executable = None
         node_executable = None
-        if npm_lifecycle_sandbox_enabled:
+        windows_node_path = None
+        windows_npm_root = None
+        if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap":
             if sys.platform != "linux":
                 raise RuntimeError(
-                    "The requested npm lifecycle sandbox is Linux-only; "
-                    "Windows AppContainer support is not implemented."
+                    "The requested bubblewrap lifecycle sandbox is supported only on Linux."
                 )
             if _build_linux_bubblewrap_command is None:
                 raise RuntimeError(
@@ -4456,6 +4459,42 @@ class NodeSidecarClient:
             if not node_executable:
                 raise RuntimeError(
                     "The npm lifecycle sandbox requires Node.js on the host PATH."
+                )
+        elif npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "appcontainer":
+            if sys.platform != "win32":
+                raise RuntimeError(
+                    "The AppContainer npm lifecycle sandbox is supported only on Windows."
+                )
+            if _run_windows_appcontainer_process is None:
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires the complete Scratch MCP security package."
+                )
+            node_executable = shutil.which("node")
+            npm_executable = shutil.which("npm")
+            if not node_executable or not npm_executable:
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires Node.js and npm on the host PATH."
+                )
+            try:
+                windows_node_path = pathlib.Path(node_executable).resolve(strict=True)
+                npm_command_path = pathlib.Path(npm_executable).resolve(strict=True)
+                windows_npm_root = windows_node_path.parent / "node_modules" / "npm"
+                windows_npm_cli = (windows_npm_root / "bin" / "npm-cli.js").resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires the standard Node.js "
+                    "installation layout with node_modules/npm/bin/npm-cli.js."
+                ) from exc
+            if (
+                not windows_node_path.is_file()
+                or not npm_command_path.is_file()
+                or npm_command_path.parent != windows_node_path.parent
+                or not windows_npm_root.is_dir()
+                or not windows_npm_cli.is_file()
+            ):
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires node.exe, npm.cmd, and "
+                    "node_modules/npm/bin/npm-cli.js from the same Node.js installation."
                 )
 
         # Authorize each generated/consumed child, not just the runtime root:
@@ -4551,11 +4590,13 @@ class NodeSidecarClient:
             "npm_lifecycle_scripts_sandboxed": npm_lifecycle_sandbox_enabled,
             "npm_lifecycle_scripts_sandbox_policy": (
                 "linux_bubblewrap_network_isolated"
-                if npm_lifecycle_sandbox_enabled
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap"
+                else "windows_appcontainer_network_isolated"
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "appcontainer"
                 else "same_identity_unsandboxed"
                 if install and allow_npm_lifecycle_scripts
                 else "configured_but_scripts_disabled"
-                if npm_lifecycle_sandbox_mode == "bubblewrap"
+                if npm_lifecycle_sandbox_mode in {"bubblewrap", "appcontainer"}
                 else "not_requested"
             ),
         }
@@ -4695,7 +4736,7 @@ class NodeSidecarClient:
                         "npm ci completed without producing an ordinary node_modules directory."
                     )
 
-                if npm_lifecycle_sandbox_enabled:
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap":
                     assert sandbox_command is not None
                     lifecycle_proc = subprocess.run(
                         sandbox_command,
@@ -4712,6 +4753,111 @@ class NodeSidecarClient:
                             f"{lifecycle_proc.stderr[-1500:]}"
                         )
                     # Report the script phase's output as the overall install summary.
+                    proc = lifecycle_proc
+                elif npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "appcontainer":
+                    if (
+                        not anchored_install
+                        or staging_anchor is None
+                        or _open_directory_anchor is None
+                        or windows_node_path is None
+                        or windows_npm_root is None
+                        or _run_windows_appcontainer_process is None
+                    ):
+                        raise RuntimeError(
+                            "The Windows AppContainer sandbox requires retained staging "
+                            "and directory handles; no pathname fallback is allowed."
+                        )
+
+                    toolchain_anchor = _open_directory_anchor(
+                        staging_path / "toolchain",
+                        writable=True,
+                        create=True,
+                        create_mode=0o700,
+                    )
+                    try:
+                        toolchain_path = toolchain_anchor.path
+
+                        # Copy the host-selected Node runtime and npm CLI into a
+                        # private read-only toolchain subtree. This avoids granting
+                        # the AppContainer access to the host toolcache hierarchy.
+                        for source in windows_node_path.parent.iterdir():
+                            try:
+                                metadata = source.lstat()
+                            except OSError as exc:
+                                raise RuntimeError(
+                                    f"Cannot inspect the Node runtime entry {source.name}."
+                                ) from exc
+                            if (
+                                stat_lib.S_ISLNK(metadata.st_mode)
+                                or getattr(metadata, "st_file_attributes", 0) & 0x400
+                            ):
+                                raise RuntimeError(
+                                    f"Refusing a reparse-point Node runtime entry: {source.name}"
+                                )
+                            if stat_lib.S_ISREG(metadata.st_mode):
+                                shutil.copy2(source, toolchain_path / source.name)
+
+                        # npm is host-installed and trusted, but its tree is
+                        # checked before copying so no junction or symlink can
+                        # escape the private toolchain directory.
+                        for current, directories, filenames in os.walk(
+                            windows_npm_root, topdown=True, followlinks=False
+                        ):
+                            for entry_name in [*directories, *filenames]:
+                                entry_path = pathlib.Path(current) / entry_name
+                                metadata = entry_path.lstat()
+                                if (
+                                    stat_lib.S_ISLNK(metadata.st_mode)
+                                    or getattr(metadata, "st_file_attributes", 0) & 0x400
+                                ):
+                                    raise RuntimeError(
+                                        "Refusing a reparse point in the host npm installation: "
+                                        + entry_name
+                                    )
+                        copied_npm_root = toolchain_path / "npm"
+                        shutil.copytree(windows_npm_root, copied_npm_root)
+                        copied_node = toolchain_path / windows_node_path.name
+                        copied_npm_cli = copied_npm_root / "bin" / "npm-cli.js"
+                        if not copied_node.is_file() or not copied_npm_cli.is_file():
+                            raise RuntimeError(
+                                "The private AppContainer Node/npm toolchain is incomplete."
+                            )
+
+                        try:
+                            lifecycle_proc = _run_windows_appcontainer_process(
+                                executable=str(copied_node),
+                                arguments=[
+                                    str(copied_npm_cli),
+                                    "rebuild",
+                                    "--offline",
+                                    "--no-audit",
+                                    "--no-fund",
+                                ],
+                                working_directory=str(staging_path),
+                                readable_directories=[str(staging_path)],
+                                writable_directories=[str(staged_modules)],
+                                readable_files=[
+                                    str(staging_path / "package.json"),
+                                    str(staging_path / "package-lock.json"),
+                                ],
+                                recursive_readable_directories=[str(toolchain_path)],
+                                timeout=900,
+                            )
+                        except _ProcessSandboxError as exc:
+                            raise RuntimeError(
+                                "Cannot configure the requested Windows AppContainer "
+                                f"npm lifecycle sandbox: {exc}"
+                            ) from exc
+                    finally:
+                        toolchain_anchor.close()
+
+                    if lifecycle_proc.returncode != 0:
+                        raise RuntimeError(
+                            "npm lifecycle scripts failed inside the Windows AppContainer "
+                            "sandbox:\\n"
+                            f"{lifecycle_proc.stderr[-1500:]}"
+                        )
+                    # Report the AppContainer hook phase as the install summary.
                     proc = lifecycle_proc
 
                 if anchored_install:
