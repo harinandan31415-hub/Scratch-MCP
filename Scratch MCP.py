@@ -4828,7 +4828,7 @@ class NodeSidecarClient:
                                         "Refusing a reparse point in the host npm installation: "
                                         + entry_name
                                     )
-                        copied_npm_root = toolchain_path / "npm"
+                        copied_npm_root = toolchain_path / "npm-package"
                         shutil.copytree(windows_npm_root, copied_npm_root)
                         copied_node = toolchain_path / windows_node_path.name
                         copied_npm_cli = copied_npm_root / "bin" / "npm-cli.js"
