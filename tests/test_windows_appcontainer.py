@@ -141,6 +141,7 @@ socket.connect(port, '127.0.0.1');
                 working_directory=str(staging),
                 readable_directories=[str(staging)],
                 writable_directories=[str(modules)],
+                readable_files=[str(probe)],
                 recursive_readable_directories=[str(toolchain)],
                 timeout=20,
             )
