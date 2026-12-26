@@ -4791,9 +4791,12 @@ class NodeSidecarClient:
                     try:
                         toolchain_path = toolchain_anchor.path
 
-                        # Copy the host-selected Node runtime and npm CLI into a
-                        # private read-only toolchain subtree. This avoids granting
-                        # the AppContainer access to the host toolcache hierarchy.
+                        # Copy only the small Node runtime surface into private
+                        # staging. The trusted npm package stays in its exact,
+                        # validated host installation and receives a temporary
+                        # read-only AppContainer grant; this avoids copying its
+                        # large dependency tree or exposing the toolcache parent.
+                        copied_node_files = []
                         for source in windows_node_path.parent.iterdir():
                             try:
                                 metadata = source.lstat()
@@ -4809,11 +4812,13 @@ class NodeSidecarClient:
                                     f"Refusing a reparse-point Node runtime entry: {source.name}"
                                 )
                             if stat_lib.S_ISREG(metadata.st_mode):
-                                shutil.copy2(source, toolchain_path / source.name)
+                                destination = toolchain_path / source.name
+                                shutil.copy2(source, destination)
+                                copied_node_files.append(str(destination))
 
-                        # npm is host-installed and trusted, but its tree is
-                        # checked before copying so no junction or symlink can
-                        # escape the private toolchain directory.
+                        # Reject links/junctions before temporarily granting read
+                        # access to the exact npm package tree. No npm directory
+                        # or ancestor receives write permission.
                         for current, directories, filenames in os.walk(
                             windows_npm_root, topdown=True, followlinks=False
                         ):
@@ -4828,20 +4833,21 @@ class NodeSidecarClient:
                                         "Refusing a reparse point in the host npm installation: "
                                         + entry_name
                                     )
-                        copied_npm_root = toolchain_path / "npm-package"
-                        shutil.copytree(windows_npm_root, copied_npm_root)
                         copied_node = toolchain_path / windows_node_path.name
-                        copied_npm_cli = copied_npm_root / "bin" / "npm-cli.js"
-                        if not copied_node.is_file() or not copied_npm_cli.is_file():
+                        if (
+                            not copied_node.is_file()
+                            or not (toolchain_path / "node.exe").is_file()
+                            or not windows_npm_cli.is_file()
+                        ):
                             raise RuntimeError(
-                                "The private AppContainer Node/npm toolchain is incomplete."
+                                "The AppContainer Node/npm runtime inputs are incomplete."
                             )
 
                         try:
                             lifecycle_proc = _run_windows_appcontainer_process(
                                 executable=str(copied_node),
                                 arguments=[
-                                    str(copied_npm_cli),
+                                    str(windows_npm_cli),
                                     "rebuild",
                                     "--offline",
                                     "--no-audit",
@@ -4853,8 +4859,9 @@ class NodeSidecarClient:
                                 readable_files=[
                                     str(staging_path / "package.json"),
                                     str(staging_path / "package-lock.json"),
+                                    *copied_node_files,
                                 ],
-                                recursive_readable_directories=[str(toolchain_path)],
+                                recursive_readable_directories=[str(windows_npm_root)],
                                 timeout=900,
                             )
                         except _ProcessSandboxError as exc:
