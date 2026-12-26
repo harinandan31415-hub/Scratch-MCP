@@ -5312,12 +5312,18 @@ def _close_all_runtime_sessions() -> None:
 @contextlib.contextmanager
 def _bind_runtime_session(session: RuntimeSession):
     token = _CURRENT_RUNTIME_SESSION.set(session)
-    with session.lock:
-        session.last_used = time.monotonic()
-        try:
+    try:
+        with session.lock:
+            key = (session.owner_scope, session.project_path)
+            with _RUNTIME_SESSIONS_LOCK:
+                if _RUNTIME_SESSIONS.get(key) is not session:
+                    raise RuntimeError(
+                        "Runtime session has been retired or replaced."
+                    )
+                session.last_used = time.monotonic()
             yield session
-        finally:
-            _CURRENT_RUNTIME_SESSION.reset(token)
+    finally:
+        _CURRENT_RUNTIME_SESSION.reset(token)
 
 
 @contextlib.contextmanager
