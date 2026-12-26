@@ -137,11 +137,10 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 + "}\n"
                 + "if (!npmWriteDenied) process.exit(45);\n"
                 + "const socket = new net.Socket();\n"
-                + "socket.once('connect', () => { socket.destroy(); process.exit(44); });\n"
                 + "const passed = () => { fs.writeFileSync(marker, 'appcontainer-child-hook-ok'); process.exit(0); };\n"
-                + "socket.once('error', passed);\n"
-                + "socket.once('timeout', () => { socket.destroy(); passed(); });\n"
-                + "socket.setTimeout(1500);\n"
+                + "const networkTimer = setTimeout(() => { socket.destroy(); passed(); }, 1500);\n"
+                + "socket.once('connect', () => { clearTimeout(networkTimer); socket.destroy(); process.exit(44); });\n"
+                + "socket.once('error', () => { clearTimeout(networkTimer); passed(); });\n"
                 + "socket.connect(port, '127.0.0.1');\n"
             )
             (package / "install.js").write_text(install_script, encoding="utf-8")
