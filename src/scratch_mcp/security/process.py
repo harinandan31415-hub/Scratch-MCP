@@ -593,6 +593,7 @@ def run_windows_appcontainer_process(
     writable_directories: list[str] | tuple[str, ...],
     readable_files: list[str] | tuple[str, ...] = (),
     recursive_readable_directories: list[str] | tuple[str, ...] = (),
+    read_only_directory_copies: list[tuple[str, str]] | tuple[tuple[str, str], ...] = (),
     timeout: float = 900,
 ) -> "subprocess.CompletedProcess[str]":
     """Run a trusted host-selected command in a temporary networkless AppContainer.
@@ -600,14 +601,18 @@ def run_windows_appcontainer_process(
     The AppContainer receives no capabilities. Direct read-only roots and files
     receive non-inheritable grants; recursive read grants and writable trees are
     opt-in because Windows propagates inherited ACEs to existing descendants.
-    Writable trees receive a temporary package-SID DACL ACE and low-integrity
-    label. Original security descriptors are restored before profile deletion.
+    Read-only directory copies are populated only after their inheritable ACE is
+    applied to an empty destination, so new files inherit it without retroactive
+    ACL propagation across an existing host installation. Writable trees receive
+    a temporary package-SID DACL ACE and low-integrity label. Original security
+    descriptors are restored before profile deletion.
     A Job Object bounds the process tree and
     kills descendants when the command exits or times out.
 
     This is an AppContainer boundary, not a VM or a separate user account.
     """
     import contextlib
+    import shutil
     import subprocess
     import threading
     import uuid
@@ -635,6 +640,96 @@ def run_windows_appcontainer_process(
         ]
     except (OSError, RuntimeError, TypeError) as exc:
         raise ProcessSandboxError("An AppContainer executable or access path is unavailable.") from exc
+
+    if not isinstance(read_only_directory_copies, (list, tuple)):
+        raise ProcessSandboxError("AppContainer read-only directory copies must be a sequence.")
+    read_only_copy_specs: list[tuple[pathlib.Path, pathlib.Path]] = []
+    seen_copy_destinations: set[str] = set()
+    for item in read_only_directory_copies:
+        if (
+            not isinstance(item, (list, tuple))
+            or len(item) != 2
+            or any(not isinstance(value, str) or not value or "\\x00" in value for value in item)
+        ):
+            raise ProcessSandboxError(
+                "Each AppContainer read-only directory copy must contain source and destination paths."
+            )
+        source_input = pathlib.Path(item[0])
+        destination_input = pathlib.Path(item[1])
+        try:
+            source_info = source_input.lstat()
+            source = source_input.resolve(strict=True)
+            destination_parent = destination_input.parent.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise ProcessSandboxError("An AppContainer read-only copy path is unavailable.") from exc
+        if (
+            stat.S_ISLNK(source_info.st_mode)
+            or getattr(source_info, "st_file_attributes", 0) & 0x400
+            or not source.is_dir()
+        ):
+            raise ProcessSandboxError(
+                f"Refusing a non-directory or reparse-point AppContainer copy source: {source_input}"
+            )
+        if destination_input.name in ("", ".", ".."):
+            raise ProcessSandboxError("An AppContainer copy destination must be a child directory.")
+        destination = destination_parent / destination_input.name
+        try:
+            destination.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ProcessSandboxError("Cannot inspect an AppContainer copy destination.") from exc
+        else:
+            raise ProcessSandboxError(
+                f"AppContainer copy destination already exists: {destination}"
+            )
+        if not any(
+            destination_parent == root or _is_relative_to(destination_parent, root)
+            for root in read_paths
+        ):
+            raise ProcessSandboxError(
+                "An AppContainer read-only copy destination must be beneath a read-granted directory."
+            )
+        if any(
+            _is_relative_to(destination, root) or _is_relative_to(root, destination)
+            for root in write_paths
+        ):
+            raise ProcessSandboxError(
+                "An AppContainer read-only copy destination cannot overlap a writable directory."
+            )
+        if _is_relative_to(source, destination) or _is_relative_to(destination, source):
+            raise ProcessSandboxError("An AppContainer read-only copy cannot overlap its source.")
+        destination_key = str(destination).casefold()
+        if destination_key in seen_copy_destinations:
+            raise ProcessSandboxError("AppContainer read-only copy destinations must be unique.")
+        seen_copy_destinations.add(destination_key)
+
+        # The copy source is host-selected trusted runtime data. Reject every
+        # link/reparse point and special file before copying it into the private
+        # read-only tree so a lifecycle hook cannot follow a redirected entry.
+        for current, directories, filenames in os.walk(
+            source, topdown=True, followlinks=False
+        ):
+            for entry_name in [*directories, *filenames]:
+                entry_path = pathlib.Path(current) / entry_name
+                try:
+                    metadata = entry_path.lstat()
+                except OSError as exc:
+                    raise ProcessSandboxError(
+                        f"Cannot inspect an AppContainer copy source entry: {entry_path}"
+                    ) from exc
+                if (
+                    stat.S_ISLNK(metadata.st_mode)
+                    or getattr(metadata, "st_file_attributes", 0) & 0x400
+                    or not (
+                        stat.S_ISDIR(metadata.st_mode)
+                        or stat.S_ISREG(metadata.st_mode)
+                    )
+                ):
+                    raise ProcessSandboxError(
+                        f"Refusing a link, reparse point, or special AppContainer copy entry: {entry_path}"
+                    )
+        read_only_copy_specs.append((source, destination))
 
     if not executable_path.is_file():
         raise ProcessSandboxError("The AppContainer executable is not a regular file.")
@@ -688,6 +783,27 @@ def run_windows_appcontainer_process(
         cache_dir.mkdir(parents=True, exist_ok=True)
         for profile_file in (profile_folder / "npmrc", profile_folder / "npm-global.npmrc"):
             profile_file.write_text("", encoding="utf-8")
+
+        # Create empty copy roots now. Their recursive read-only ACE is applied
+        # before contents are copied, so every new descendant inherits it
+        # directly and Windows does not need to rewrite existing npm ACLs.
+        for _source, destination in read_only_copy_specs:
+            try:
+                destination.mkdir(parents=False, exist_ok=False)
+                destination_info = destination.lstat()
+            except OSError as exc:
+                raise ProcessSandboxError(
+                    f"Cannot create a private AppContainer copy destination: {destination}"
+                ) from exc
+            if (
+                not stat.S_ISDIR(destination_info.st_mode)
+                or stat.S_ISLNK(destination_info.st_mode)
+                or getattr(destination_info, "st_file_attributes", 0) & 0x400
+            ):
+                raise ProcessSandboxError(
+                    f"Refusing an unsafe AppContainer copy destination: {destination}"
+                )
+            recursive_read_paths.append(destination)
 
         environment = {
             "SystemRoot": str(system_root_path),
@@ -796,17 +912,60 @@ def run_windows_appcontainer_process(
                         inherit=inherit,
                     )
                 )
-            completed = _windows_launch_appcontainer_process(
-                executable_path=executable_path,
-                arguments=list(arguments),
-                working_directory=working_path,
-                environment=environment,
-                appcontainer_sid=sid,
-                timeout=float(timeout),
-            )
+            try:
+                for source, destination in read_only_copy_specs:
+                    shutil.copytree(
+                        source,
+                        destination,
+                        dirs_exist_ok=True,
+                        copy_function=shutil.copyfile,
+                    )
+                completed = _windows_launch_appcontainer_process(
+                    executable_path=executable_path,
+                    arguments=list(arguments),
+                    working_directory=working_path,
+                    environment=environment,
+                    appcontainer_sid=sid,
+                    timeout=float(timeout),
+                )
+            finally:
+                # Remove copied descendants while the root ACE is still active.
+                # Restoring its DACL after it is empty avoids propagating removal
+                # of inherited ACEs through the populated runtime tree.
+                for _source, destination in reversed(read_only_copy_specs):
+                    if not destination.exists():
+                        continue
+                    for child in list(destination.iterdir()):
+                        child_info = child.lstat()
+                        if (
+                            stat.S_ISLNK(child_info.st_mode)
+                            or getattr(child_info, "st_file_attributes", 0) & 0x400
+                        ):
+                            raise ProcessSandboxError(
+                                f"Unexpected reparse point in the private AppContainer copy: {child}"
+                            )
+                        if stat.S_ISDIR(child_info.st_mode):
+                            shutil.rmtree(child)
+                        elif stat.S_ISREG(child_info.st_mode):
+                            try:
+                                os.chmod(child, stat.S_IWRITE)
+                            except OSError:
+                                pass
+                            child.unlink()
+                        else:
+                            raise ProcessSandboxError(
+                                f"Unexpected special file in the private AppContainer copy: {child}"
+                            )
     except BaseException as exc:
         primary_error = exc
     finally:
+        for _source, destination in reversed(read_only_copy_specs):
+            if destination.exists():
+                try:
+                    shutil.rmtree(destination)
+                except BaseException as cleanup_exc:
+                    if primary_error is None:
+                        primary_error = cleanup_exc
         if sid is not None and advapi32 is not None and userenv is not None:
             try:
                 _windows_delete_appcontainer_profile(profile_name, sid, advapi32, userenv)
