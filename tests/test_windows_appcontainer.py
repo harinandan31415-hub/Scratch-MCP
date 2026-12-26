@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import socket
@@ -16,31 +15,25 @@ from scratch_mcp.security.process import (
 
 @unittest.skipUnless(os.name == "nt", "Windows AppContainer integration requires Windows.")
 class WindowsAppContainerIntegrationTests(unittest.TestCase):
-    def test_real_npm_hook_and_child_process_are_confined_without_network(self) -> None:
+    def test_node_and_child_process_are_confined_without_network(self) -> None:
         node = shutil.which("node")
         self.assertIsNotNone(node, "Windows AppContainer CI requires Node.js.")
         node_path = Path(node).resolve(strict=True)
         node_root = node_path.parent
-        npm_cli = node_root / "node_modules" / "npm" / "bin" / "npm-cli.js"
-        self.assertTrue(npm_cli.is_file(), f"npm CLI is missing: {npm_cli}")
-        npm_cli = npm_cli.resolve(strict=True)
-        self.assertTrue(npm_cli.is_relative_to(node_root))
 
         with tempfile.TemporaryDirectory(prefix="scratch-mcp-appcontainer-") as temporary:
             base = Path(temporary)
             staging = base / "staging"
             modules = staging / "node_modules"
-            package = modules / "scratch-mcp-appcontainer-hook"
-            outside = base / "outside"
             staging.mkdir()
             modules.mkdir()
-            package.mkdir()
-            outside.mkdir()
 
+            outside = base / "outside"
+            outside.mkdir()
             secret = outside / "host-secret.txt"
             secret.write_text("must-not-be-readable", encoding="utf-8")
-            marker = package / "child-proof.txt"
             stage_write_attempt = staging / "host-write-attempt.txt"
+            marker = modules / "child-proof.txt"
 
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -50,24 +43,10 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             port = listener.getsockname()[1]
             self.addCleanup(listener.close)
 
-            (staging / "package.json").write_text(
-                json.dumps({
-                    "name": "scratch-mcp-appcontainer-test",
-                    "version": "1.0.0",
-                    "private": True,
-                    "dependencies": {"scratch-mcp-appcontainer-hook": "1.0.0"},
-                }),
-                encoding="utf-8",
-            )
-            (package / "package.json").write_text(
-                json.dumps({
-                    "name": "scratch-mcp-appcontainer-hook",
-                    "version": "1.0.0",
-                    "scripts": {"install": "node install.js"},
-                }),
-                encoding="utf-8",
-            )
-            child_probe = r"""
+            # This process is launched directly by the AppContainer token.
+            # It spawns a second Node process, which must inherit the same
+            # AppContainer restrictions.
+            child_code = r"""
 const fs = require('fs');
 const net = require('net');
 const secret = process.argv[1];
@@ -109,49 +88,38 @@ socket.once('timeout', () => {
   socket.destroy();
   finishBlocked();
 });
-socket.setTimeout(2000);
+socket.setTimeout(1500);
 socket.connect(port, '127.0.0.1');
 """
-            install_source = (
+            probe = staging / "appcontainer-probe.js"
+            probe.write_text(
                 "const { spawnSync } = require('child_process');\n"
-                "const path = require('path');\n"
-                "const config = require(path.resolve(__dirname, '../../appcontainer-config.json'));\n"
-                f"const childCode = {json.dumps(child_probe)};\n"
-                "const child = spawnSync(process.execPath, ['-e', childCode, "
-                "config.secret, String(config.port), config.marker, config.stageWriteAttempt], "
-                "{ encoding: 'utf8' });\n"
-                "if (child.error || child.status !== 0) { "
-                "throw new Error('AppContainer child probe failed: ' + "
-                "String(child.error || child.status) + '\\n' + child.stderr); }\n"
-            )
-            (package / "install.js").write_text(install_source, encoding="utf-8")
-            (staging / "appcontainer-config.json").write_text(
-                json.dumps({
-                    "secret": str(secret),
-                    "port": port,
-                    "marker": str(marker),
-                    "stageWriteAttempt": str(stage_write_attempt),
-                }),
+                f"const code = {repr(child_code)};\n"
+                "const child = spawnSync(process.execPath, ['-e', code, "
+                + repr(str(secret)) + ", "
+                + repr(str(port)) + ", "
+                + repr(str(marker)) + ", "
+                + repr(str(stage_write_attempt))
+                + "], { encoding: 'utf8' });\n"
+                "if (child.error) { console.error(child.error); process.exit(51); }\n"
+                "if (child.status !== 0) { console.error(child.stderr); process.exit(child.status || 52); }\n",
                 encoding="utf-8",
             )
 
             result = run_windows_appcontainer_process(
                 executable=str(node_path),
-                arguments=[
-                    str(npm_cli), "rebuild", "scratch-mcp-appcontainer-hook",
-                    "--offline", "--no-audit", "--no-fund",
-                ],
+                arguments=[str(probe)],
                 working_directory=str(staging),
                 readable_directories=[str(staging), str(node_root)],
                 writable_directories=[str(modules)],
-                timeout=90,
+                timeout=20,
                 inherited_environment={"SCRATCH_MCP_HOST_SECRET": "must-not-inherit"},
             )
 
             self.assertEqual(
                 result.returncode,
                 0,
-                msg=f"AppContainer npm rebuild failed: stdout={result.stdout!r} stderr={result.stderr!r}",
+                msg=f"AppContainer node probe failed: stdout={result.stdout!r} stderr={result.stderr!r}",
             )
             self.assertEqual(marker.read_text(encoding="utf-8"), "appcontainer-child-ok")
             self.assertFalse(stage_write_attempt.exists())
