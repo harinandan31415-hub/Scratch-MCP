@@ -114,7 +114,24 @@ class TransactionOwnershipTests(unittest.TestCase):
             key = ("owner-active", str(project.resolve()))
             try:
                 with LEGACY._bind_runtime_session(session):
-                    LEGACY._discard_runtime_session("owner-active", str(project))
+                    import threading
+
+                    discard_finished = threading.Event()
+
+                    def try_discard_active_session() -> None:
+                        LEGACY._discard_runtime_session("owner-active", str(project))
+                        discard_finished.set()
+
+                    discard_thread = threading.Thread(
+                        target=try_discard_active_session,
+                        daemon=True,
+                    )
+                    discard_thread.start()
+                    discard_thread.join(timeout=2)
+                    self.assertTrue(
+                        discard_finished.is_set(),
+                        "A concurrent retirement attempt should return without blocking.",
+                    )
                     self.assertIs(
                         LEGACY._RUNTIME_SESSIONS.get(key),
                         session,
