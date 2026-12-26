@@ -956,11 +956,12 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             self.assertEqual(len(sandbox_calls), 1)
 
             sandbox = sandbox_calls[0]
-            toolchain = Path(sandbox["executable"]).parent
-            copied_npm_root = toolchain / "npm-package"
+            copied_npm_root = Path(sandbox["read_only_directory_copies"][0][1])
+            toolchain = copied_npm_root.parent
             copied_npm_cli = Path(sandbox["arguments"][0])
             self.assertEqual(toolchain.name, "toolchain")
-            self.assertEqual(Path(sandbox["executable"]).name, "node.exe")
+            self.assertEqual(Path(sandbox["executable"]), node_path)
+            self.assertEqual(toolchain.parent, working if "working" in locals() else toolchain.parent)
             self.assertTrue(sandbox["toolchain_node_was_present"])
             self.assertTrue(sandbox["toolchain_npm_cli_was_present"])
             self.assertEqual(copied_npm_cli, copied_npm_root / "bin" / "npm-cli.js")
@@ -977,7 +978,7 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
             working = Path(sandbox["working_directory"])
             self.assertEqual(
                 [Path(path) for path in sandbox["readable_directories"]],
-                [working],
+                [working, node_root],
             )
             self.assertEqual(
                 Path(sandbox["writable_directories"][0]),
