@@ -4675,7 +4675,7 @@ class NodeSidecarClient:
 
                 sandbox_command = None
                 sandbox_pass_fds: tuple[int, ...] = ()
-                if npm_lifecycle_sandbox_enabled:
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap":
                     if (
                         not anchored_install
                         or staging_anchor is None
