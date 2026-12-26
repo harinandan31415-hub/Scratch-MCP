@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -15,25 +16,59 @@ from scratch_mcp.security.process import (
 
 @unittest.skipUnless(os.name == "nt", "Windows AppContainer integration requires Windows.")
 class WindowsAppContainerIntegrationTests(unittest.TestCase):
-    def test_node_and_child_process_are_confined_without_network(self) -> None:
+    def test_npm_lifecycle_and_child_process_are_confined_without_network(self) -> None:
         node = shutil.which("node")
         self.assertIsNotNone(node, "Windows AppContainer CI requires Node.js.")
         node_path = Path(node).resolve(strict=True)
         node_root = node_path.parent
+        npm_root = node_root / "node_modules" / "npm"
+        npm_cli = npm_root / "bin" / "npm-cli.js"
+        self.assertTrue(npm_cli.is_file(), "Windows AppContainer CI requires the bundled npm CLI.")
 
         with tempfile.TemporaryDirectory(prefix="scratch-mcp-appcontainer-") as temporary:
             base = Path(temporary)
             staging = base / "staging"
             modules = staging / "node_modules"
+            package = modules / "scratch-mcp-appcontainer-probe"
             staging.mkdir()
-            modules.mkdir()
+            package.mkdir(parents=True)
 
             outside = base / "outside"
             outside.mkdir()
             secret = outside / "host-secret.txt"
             secret.write_text("must-not-be-readable", encoding="utf-8")
             stage_write_attempt = staging / "host-write-attempt.txt"
-            marker = modules / "child-proof.txt"
+            marker = package / "appcontainer-hook-proof.txt"
+
+            project_name = "scratch-mcp-appcontainer-host"
+            (staging / "package.json").write_text(
+                json.dumps({
+                    "name": project_name,
+                    "version": "1.0.0",
+                    "private": True,
+                }),
+                encoding="utf-8",
+            )
+            (staging / "package-lock.json").write_text(
+                json.dumps({
+                    "name": project_name,
+                    "version": "1.0.0",
+                    "lockfileVersion": 3,
+                    "requires": True,
+                    "packages": {
+                        "": {"name": project_name, "version": "1.0.0"},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (package / "package.json").write_text(
+                json.dumps({
+                    "name": "scratch-mcp-appcontainer-probe",
+                    "version": "1.0.0",
+                    "scripts": {"install": "node install.js"},
+                }),
+                encoding="utf-8",
+            )
 
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -43,119 +78,92 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             port = listener.getsockname()[1]
             self.addCleanup(listener.close)
 
-            # This process is launched directly by the AppContainer token.
-            # It spawns a second Node process, which must inherit the same
-            # AppContainer restrictions.
-            child_code = r"""
-const fs = require('fs');
-const net = require('net');
-const secret = process.argv[1];
-const port = Number(process.argv[2]);
-const marker = process.argv[3];
-const stageWriteAttempt = process.argv[4];
-
-let fileDenied = false;
-try {
-  fs.readFileSync(secret);
-} catch (error) {
-  fileDenied = error.code === 'EACCES' || error.code === 'EPERM';
-}
-if (!fileDenied) process.exit(41);
-if (process.env.SCRATCH_MCP_HOST_SECRET !== undefined) process.exit(42);
-
-let stageWriteDenied = false;
-try {
-  fs.writeFileSync(stageWriteAttempt, 'escaped');
-} catch (error) {
-  stageWriteDenied = error.code === 'EACCES' || error.code === 'EPERM';
-}
-if (!stageWriteDenied) process.exit(43);
-
-// Prove the child passed its confined filesystem and environment checks.
-fs.writeFileSync(marker, 'child-pre-network-ok');
-
-fs.writeFileSync(marker, 'network-attempt-started');
-
-const socket = new net.Socket();
-let finished = false;
-const finishBlocked = () => {
-  if (finished) return;
-  finished = true;
-  fs.writeFileSync(marker, 'appcontainer-child-ok');
-  process.exit(0);
-};
-socket.once('connect', () => {
-  socket.destroy();
-  process.exit(44);
-});
-socket.once('error', finishBlocked);
-socket.once('timeout', () => {
-  socket.destroy();
-  finishBlocked();
-});
-socket.setTimeout(1500);
-socket.connect(port, '127.0.0.1');
-"""
-            probe = staging / "appcontainer-probe.js"
-            probe.write_text(
-                "const { spawn } = require('child_process');\\n"
-                + "const fs = require('fs');\\n"
-                + f"const code = {repr(child_code)};\\n"
-                + "const marker = " + repr(str(marker)) + ";\\n"
-                + "const child = spawn(process.execPath, ['-e', code, "
-                + repr(str(secret)) + ", "
-                + repr(str(port)) + ", marker, "
-                + repr(str(stage_write_attempt))
-                + "], { stdio: 'inherit', windowsHide: true });\\n"
-                + "const timer = setTimeout(() => {\\n"
-                + "  if (!fs.existsSync(marker)) process.exit(53);\\n"
-                + "  const state = fs.readFileSync(marker, 'utf8');\\n"
-                + "  if (state !== 'network-attempt-started' && state !== 'appcontainer-child-ok') process.exit(54);\\n"
-                + "  // Exit the parent; the outer Job Object terminates any still-blocked child.\\n"
-                + "  process.exit(0);\\n"
-                + "}, 7000);\\n"
-                + "child.once('error', error => { clearTimeout(timer); console.error(error); process.exit(51); });\\n"
-                + "child.once('exit', (status, signal) => {\\n"
-                + "  clearTimeout(timer);\\n"
-                + "  if (status === 0) process.exit(0);\\n"
-                + "  if (status === null) process.exit(52);\\n"
-                + "  process.exit(status);\\n"
-                + "});\\n",
-                encoding="utf-8",
+            install_script = (
+                "const fs = require('fs');\n"
+                "const net = require('net');\n"
+                + f"const secret = {json.dumps(str(secret))};\n"
+                + f"const stageWriteAttempt = {json.dumps(str(stage_write_attempt))};\n"
+                + f"const marker = {json.dumps(str(marker))};\n"
+                + f"const port = {port};\n"
+                + "let fileDenied = false;\n"
+                + "try { fs.readFileSync(secret); } catch (error) {\n"
+                + "  fileDenied = error.code === 'EACCES' || error.code === 'EPERM';\n"
+                + "}\n"
+                + "if (!fileDenied) process.exit(41);\n"
+                + "if (process.env.SCRATCH_MCP_HOST_SECRET !== undefined) process.exit(42);\n"
+                + "let stageWriteDenied = false;\n"
+                + "try { fs.writeFileSync(stageWriteAttempt, 'escaped'); } catch (error) {\n"
+                + "  stageWriteDenied = error.code === 'EACCES' || error.code === 'EPERM';\n"
+                + "}\n"
+                + "if (!stageWriteDenied) process.exit(43);\n"
+                + "const socket = new net.Socket();\n"
+                + "socket.once('connect', () => { socket.destroy(); process.exit(44); });\n"
+                + "const passed = () => { fs.writeFileSync(marker, 'appcontainer-npm-hook-ok'); process.exit(0); };\n"
+                + "socket.once('error', passed);\n"
+                + "socket.once('timeout', () => { socket.destroy(); passed(); });\n"
+                + "socket.setTimeout(1500);\n"
+                + "socket.connect(port, '127.0.0.1');\n"
             )
+            (package / "install.js").write_text(install_script, encoding="utf-8")
 
-            # Copy only the trusted Node runtime files needed by this probe into
-            # the private staging tree. This avoids changing ACLs on the global
-            # hosted-toolcache path or its unrelated ancestors.
+            # npm and Node are copied into the private staged toolchain so the
+            # AppContainer never receives ACL grants on the global toolcache.
             toolchain = staging / "toolchain"
             toolchain.mkdir()
             for source in node_root.iterdir():
-                if source.is_file() and not source.is_symlink():
+                metadata = source.lstat()
+                if source.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
+                    self.fail(f"Unexpected reparse point in Node runtime: {source.name}")
+                if source.is_file():
                     shutil.copy2(source, toolchain / source.name)
+            shutil.copytree(npm_root, toolchain / "npm")
             isolated_node = toolchain / node_path.name
-            self.assertTrue(isolated_node.is_file(), "The isolated Node executable must exist.")
+            isolated_npm_cli = toolchain / "npm" / "bin" / "npm-cli.js"
+            self.assertTrue(isolated_node.is_file())
+            self.assertTrue(isolated_npm_cli.is_file())
 
-            result = run_windows_appcontainer_process(
-                executable=str(isolated_node),
-                arguments=[str(probe)],
-                working_directory=str(staging),
-                readable_directories=[str(staging)],
-                writable_directories=[str(modules)],
-                readable_files=[str(probe)],
-                recursive_readable_directories=[str(toolchain)],
-                timeout=20,
-            )
+            # The hook is launched by npm through cmd.exe and a child Node
+            # process, so these checks cover inherited AppContainer confinement.
+            import unittest.mock
+
+            with unittest.mock.patch.dict(
+                os.environ, {"SCRATCH_MCP_HOST_SECRET": "host-only-secret"}
+            ):
+                result = run_windows_appcontainer_process(
+                    executable=str(isolated_node),
+                    arguments=[
+                        str(isolated_npm_cli),
+                        "rebuild",
+                        "--offline",
+                        "--no-audit",
+                        "--no-fund",
+                    ],
+                    working_directory=str(staging),
+                    readable_directories=[str(staging)],
+                    writable_directories=[str(modules)],
+                    readable_files=[
+                        str(staging / "package.json"),
+                        str(staging / "package-lock.json"),
+                    ],
+                    recursive_readable_directories=[str(toolchain)],
+                    timeout=90,
+                )
 
             self.assertEqual(
                 result.returncode,
                 0,
-                msg=f"AppContainer node probe failed: stdout={result.stdout!r} stderr={result.stderr!r}",
+                msg=(
+                    "AppContainer npm rebuild failed: "
+                    f"stdout={result.stdout!r} stderr={result.stderr!r}"
+                ),
             )
-            self.assertIn(
+            self.assertEqual(
                 marker.read_text(encoding="utf-8"),
-                {"network-attempt-started", "appcontainer-child-ok"},
+                "appcontainer-npm-hook-ok",
+                "The install hook must run inside AppContainer with the expected restrictions.",
             )
             self.assertFalse(stage_write_attempt.exists())
+            self.assertEqual(secret.read_text(encoding="utf-8"), "must-not-be-readable")
             with self.assertRaises(socket.timeout):
                 listener.accept()
 
