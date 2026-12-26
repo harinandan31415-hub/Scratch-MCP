@@ -106,19 +106,30 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             )
             (package / "install.js").write_text(install_script, encoding="utf-8")
 
-            # npm and Node are copied into the private staged toolchain so the
-            # AppContainer never receives ACL grants on the global toolcache.
+            # Keep the Node executable and its DLLs private, but use the
+            # trusted host npm package in place with a temporary read-only
+            # AppContainer grant to that exact package directory.
             toolchain = staging / "toolchain"
             toolchain.mkdir()
+            isolated_node_files = []
             for source in node_root.iterdir():
                 metadata = source.lstat()
                 if source.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
                     self.fail(f"Unexpected reparse point in Node runtime: {source.name}")
                 if source.is_file():
-                    shutil.copy2(source, toolchain / source.name)
-            shutil.copytree(npm_root, toolchain / "npm-package")
+                    destination = toolchain / source.name
+                    shutil.copy2(source, destination)
+                    isolated_node_files.append(str(destination))
+            for current, directories, filenames in os.walk(
+                npm_root, topdown=True, followlinks=False
+            ):
+                for name in [*directories, *filenames]:
+                    entry = Path(current) / name
+                    metadata = entry.lstat()
+                    if entry.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
+                        self.fail(f"Unexpected reparse point in npm runtime: {entry}")
             isolated_node = toolchain / node_path.name
-            isolated_npm_cli = toolchain / "npm-package" / "bin" / "npm-cli.js"
+            isolated_npm_cli = npm_cli
             self.assertTrue(isolated_node.is_file())
             self.assertTrue(isolated_npm_cli.is_file())
 
@@ -144,8 +155,9 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                     readable_files=[
                         str(staging / "package.json"),
                         str(staging / "package-lock.json"),
+                        *isolated_node_files,
                     ],
-                    recursive_readable_directories=[str(toolchain)],
+                    recursive_readable_directories=[str(npm_root)],
                     timeout=90,
                 )
 
