@@ -16,8 +16,52 @@ if str(SRC) not in sys.path:
 from scratch_mcp.security.process import (  # noqa: E402
     ProcessSandboxError,
     build_linux_bubblewrap_command,
+    _copy_appcontainer_read_only_directory,
     _windows_appcontainer_path_grants,
 )
+
+
+class AppContainerReadOnlyCopyTests(unittest.TestCase):
+    def test_copies_nested_regular_files_into_an_existing_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            destination = root / "destination"
+            nested = source / "lib" / "nested"
+            nested.mkdir(parents=True)
+            destination.mkdir()
+            (source / "package.json").write_text('{"name":"npm"}', encoding="utf-8")
+            (nested / "entry.js").write_text("module.exports = 1;\\n", encoding="utf-8")
+
+            _copy_appcontainer_read_only_directory(source, destination)
+
+            self.assertEqual(
+                (destination / "package.json").read_text(encoding="utf-8"),
+                '{"name":"npm"}',
+            )
+            self.assertEqual(
+                (destination / "lib" / "nested" / "entry.js").read_text(encoding="utf-8"),
+                "module.exports = 1;\\n",
+            )
+
+    def test_rejects_source_symlinks_instead_of_following_them(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            destination = root / "destination"
+            source.mkdir()
+            destination.mkdir()
+            outside = root / "outside.txt"
+            outside.write_text("must-not-copy", encoding="utf-8")
+            link = source / "redirected.txt"
+            try:
+                link.symlink_to(outside)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Symlink creation is unavailable on this runner: {exc}")
+
+            with self.assertRaisesRegex(ProcessSandboxError, "link or reparse point"):
+                _copy_appcontainer_read_only_directory(source, destination)
+            self.assertFalse((destination / "redirected.txt").exists())
 
 
 class LinuxProcessSandboxCommandTests(unittest.TestCase):
