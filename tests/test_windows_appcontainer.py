@@ -42,6 +42,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             secret.write_text("must-not-be-readable", encoding="utf-8")
             stage_write_attempt = staging / "host-write-attempt.txt"
             marker = package / "appcontainer-hook-proof.txt"
+            npm_runtime_copy = staging / "toolchain" / "npm-package"
 
             project_name = "scratch-mcp-appcontainer-host"
             (staging / "package.json").write_text(
@@ -84,8 +85,10 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             install_script = (
                 "const fs = require('fs');\n"
                 "const net = require('net');\n"
+                "const path = require('path');\n"
                 + f"const secret = {json.dumps(str(secret))};\n"
                 + f"const stageWriteAttempt = {json.dumps(str(stage_write_attempt))};\n"
+                + f"const npmRuntimeCopy = {json.dumps(str(npm_runtime_copy))};\n"
                 + f"const marker = {json.dumps(str(marker))};\n"
                 + f"const port = {port};\n"
                 + "let fileDenied = false;\n"
@@ -99,6 +102,11 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 + "  stageWriteDenied = error.code === 'EACCES' || error.code === 'EPERM';\n"
                 + "}\n"
                 + "if (!stageWriteDenied) process.exit(43);\n"
+                + "let npmWriteDenied = false;\n"
+                + "try { fs.writeFileSync(path.join(npmRuntimeCopy, 'write-attempt.txt'), 'escaped'); } catch (error) {\n"
+                + "  npmWriteDenied = error.code === 'EACCES' || error.code === 'EPERM';\n"
+                + "}\n"
+                + "if (!npmWriteDenied) process.exit(45);\n"
                 + "const socket = new net.Socket();\n"
                 + "socket.once('connect', () => { socket.destroy(); process.exit(44); });\n"
                 + "const passed = () => { fs.writeFileSync(marker, 'appcontainer-npm-hook-ok'); process.exit(0); };\n"
@@ -109,9 +117,9 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
             )
             (package / "install.js").write_text(install_script, encoding="utf-8")
 
-            # Keep the Node executable and its DLLs private, but use the
-            # trusted host npm package in place with a temporary read-only
-            # AppContainer grant to that exact package directory.
+            # Keep Node's executable and DLLs in private staging. The real
+            # npm package is copied by the process helper only after an empty
+            # destination has received its read-only inheritable AppContainer ACE.
             toolchain = staging / "toolchain"
             toolchain.mkdir()
             isolated_node_files = []
@@ -123,28 +131,10 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                     destination = toolchain / source.name
                     shutil.copy2(source, destination)
                     isolated_node_files.append(str(destination))
-            for current, directories, filenames in os.walk(
-                npm_root, topdown=True, followlinks=False
-            ):
-                for name in [*directories, *filenames]:
-                    entry = Path(current) / name
-                    metadata = entry.lstat()
-                    if entry.is_symlink() or getattr(metadata, "st_file_attributes", 0) & 0x400:
-                        self.fail(f"Unexpected reparse point in npm runtime: {entry}")
-            npm_read_roots = [
-                npm_root / "bin",
-                npm_root / "lib",
-                npm_root / "node_modules",
-            ]
-            for runtime_directory in npm_read_roots:
-                self.assertTrue(
-                    runtime_directory.is_dir(),
-                    f"Required npm runtime directory is missing: {runtime_directory}",
-                )
             isolated_node = toolchain / node_path.name
-            isolated_npm_cli = npm_cli
+            isolated_npm_cli = npm_runtime_copy / "bin" / "npm-cli.js"
             self.assertTrue(isolated_node.is_file())
-            self.assertTrue(isolated_npm_cli.is_file())
+            self.assertFalse(npm_runtime_copy.exists())
 
             # The hook is launched by npm through cmd.exe and a child Node
             # process, so these checks cover inherited AppContainer confinement.
@@ -168,12 +158,10 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                     readable_files=[
                         str(staging / "package.json"),
                         str(staging / "package-lock.json"),
-                        str(npm_root / "package.json"),
-                        str(npm_cli),
                         *isolated_node_files,
                     ],
-                    recursive_readable_directories=[
-                        str(path) for path in npm_read_roots
+                    read_only_directory_copies=[
+                        (str(npm_root), str(npm_runtime_copy)),
                     ],
                     timeout=90,
                 )
@@ -192,6 +180,7 @@ class WindowsAppContainerIntegrationTests(unittest.TestCase):
                 "The install hook must run inside AppContainer with the expected restrictions.",
             )
             self.assertFalse(stage_write_attempt.exists())
+            self.assertFalse(npm_runtime_copy.exists())
             self.assertEqual(secret.read_text(encoding="utf-8"), "must-not-be-readable")
             with self.assertRaises(socket.timeout):
                 listener.accept()
