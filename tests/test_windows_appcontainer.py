@@ -116,7 +116,7 @@ socket.connect(port, '127.0.0.1');
                 working_directory=str(staging),
                 readable_directories=[str(staging), str(node_root)],
                 writable_directories=[str(modules)],
-                readable_files=node_runtime_files,
+                readable_files=[*node_runtime_files, str(probe)],
                 timeout=20,
             )
 
