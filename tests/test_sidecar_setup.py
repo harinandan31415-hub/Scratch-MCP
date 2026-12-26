@@ -946,7 +946,10 @@ class WindowsAppContainerSidecarSetupTests(unittest.TestCase):
                 ["rebuild", "--offline", "--no-audit", "--no-fund"],
             )
             working = Path(sandbox["working_directory"])
-            self.assertEqual(Path(sandbox["readable_directories"]), working)
+            self.assertEqual(
+                [Path(path) for path in sandbox["readable_directories"]],
+                [working],
+            )
             self.assertEqual(
                 Path(sandbox["writable_directories"][0]),
                 working / "node_modules",
