@@ -682,77 +682,105 @@ def _copy_appcontainer_read_only_directory(
     source: pathlib.Path,
     destination: pathlib.Path,
 ) -> None:
-    """Copy a validated runtime tree into an already ACL-protected directory.
+    """Copy a runtime tree using one checked traversal and bounded parallel I/O.
 
-    Entry validation and copying share one traversal. New child directories and
-    files inherit the destination root's read-only AppContainer ACE at creation.
-    Symlinks, Windows reparse points, and special files are rejected.
+    Child directories are created under the already ACL-protected destination,
+    so new descendants inherit its read-only AppContainer ACE. Every source
+    entry is checked without following links; regular files are copied by a
+    small bounded worker pool and rechecked after creation.
     """
-    with os.scandir(source) as entries:
-        for entry in entries:
-            source_entry = pathlib.Path(entry.path)
-            destination_entry = destination / entry.name
+    from concurrent.futures import ThreadPoolExecutor
+
+    files_to_copy: list[tuple[pathlib.Path, pathlib.Path]] = []
+    pending_directories = [(source, destination)]
+
+    def copy_regular_file(source_file: pathlib.Path, destination_file: pathlib.Path) -> None:
+        try:
+            shutil.copyfile(
+                source_file,
+                destination_file,
+                follow_symlinks=False,
+            )
+            copied_info = destination_file.lstat()
+        except OSError as exc:
+            raise ProcessSandboxError(
+                f"Cannot copy an AppContainer runtime file: {source_file}"
+            ) from exc
+        if (
+            not stat.S_ISREG(copied_info.st_mode)
+            or stat.S_ISLNK(copied_info.st_mode)
+            or getattr(copied_info, "st_file_attributes", 0) & 0x400
+        ):
             try:
-                metadata = entry.stat(follow_symlinks=False)
-            except OSError as exc:
-                raise ProcessSandboxError(
-                    f"Cannot inspect an AppContainer copy source entry: {source_entry}"
-                ) from exc
-            if (
-                stat.S_ISLNK(metadata.st_mode)
-                or getattr(metadata, "st_file_attributes", 0) & 0x400
-            ):
-                raise ProcessSandboxError(
-                    f"Refusing a link or reparse point in the AppContainer copy source: {source_entry}"
-                )
-            if stat.S_ISDIR(metadata.st_mode):
-                try:
-                    destination_entry.mkdir(exist_ok=False)
-                    destination_info = destination_entry.lstat()
-                except OSError as exc:
-                    raise ProcessSandboxError(
-                        f"Cannot create an AppContainer runtime directory: {destination_entry}"
-                    ) from exc
-                if (
-                    not stat.S_ISDIR(destination_info.st_mode)
-                    or stat.S_ISLNK(destination_info.st_mode)
-                    or getattr(destination_info, "st_file_attributes", 0) & 0x400
-                ):
-                    raise ProcessSandboxError(
-                        f"Refusing an unsafe AppContainer runtime directory: {destination_entry}"
-                    )
-                _copy_appcontainer_read_only_directory(
-                    source_entry,
-                    destination_entry,
-                )
-            elif stat.S_ISREG(metadata.st_mode):
-                try:
-                    shutil.copyfile(
-                        source_entry,
-                        destination_entry,
-                        follow_symlinks=False,
-                    )
-                    copied_info = destination_entry.lstat()
-                except OSError as exc:
-                    raise ProcessSandboxError(
-                        f"Cannot copy an AppContainer runtime file: {source_entry}"
-                    ) from exc
-                if (
-                    not stat.S_ISREG(copied_info.st_mode)
-                    or stat.S_ISLNK(copied_info.st_mode)
-                    or getattr(copied_info, "st_file_attributes", 0) & 0x400
-                ):
+                destination_file.unlink()
+            except OSError:
+                pass
+            raise ProcessSandboxError(
+                f"Refusing a link, reparse point, or special copied runtime entry: {destination_file}"
+            )
+
+    while pending_directories:
+        source_directory, destination_directory = pending_directories.pop()
+        try:
+            with os.scandir(source_directory) as entries:
+                for entry in entries:
+                    source_entry = pathlib.Path(entry.path)
+                    destination_entry = destination_directory / entry.name
                     try:
-                        destination_entry.unlink()
-                    except OSError:
-                        pass
-                    raise ProcessSandboxError(
-                        f"Refusing a link, reparse point, or special copied runtime entry: {destination_entry}"
-                    )
-            else:
-                raise ProcessSandboxError(
-                    f"Refusing a special file in the AppContainer copy source: {source_entry}"
-                )
+                        metadata = entry.stat(follow_symlinks=False)
+                    except OSError as exc:
+                        raise ProcessSandboxError(
+                            f"Cannot inspect an AppContainer copy source entry: {source_entry}"
+                        ) from exc
+                    if (
+                        stat.S_ISLNK(metadata.st_mode)
+                        or getattr(metadata, "st_file_attributes", 0) & 0x400
+                    ):
+                        raise ProcessSandboxError(
+                            f"Refusing a link or reparse point in the AppContainer copy source: {source_entry}"
+                        )
+                    if stat.S_ISDIR(metadata.st_mode):
+                        try:
+                            destination_entry.mkdir(exist_ok=False)
+                            destination_info = destination_entry.lstat()
+                        except OSError as exc:
+                            raise ProcessSandboxError(
+                                f"Cannot create an AppContainer runtime directory: {destination_entry}"
+                            ) from exc
+                        if (
+                            not stat.S_ISDIR(destination_info.st_mode)
+                            or stat.S_ISLNK(destination_info.st_mode)
+                            or getattr(destination_info, "st_file_attributes", 0) & 0x400
+                        ):
+                            raise ProcessSandboxError(
+                                f"Refusing an unsafe AppContainer runtime directory: {destination_entry}"
+                            )
+                        pending_directories.append(
+                            (source_entry, destination_entry)
+                        )
+                    elif stat.S_ISREG(metadata.st_mode):
+                        files_to_copy.append((source_entry, destination_entry))
+                    else:
+                        raise ProcessSandboxError(
+                            f"Refusing a special file in the AppContainer copy source: {source_entry}"
+                        )
+        except OSError as exc:
+            raise ProcessSandboxError(
+                f"Cannot enumerate an AppContainer copy source directory: {source_directory}"
+            ) from exc
+
+    # A bounded pool improves throughput for npm's many small package files
+    # without spawning one task/process per entry or overwhelming the host.
+    if files_to_copy:
+        with ThreadPoolExecutor(max_workers=8, thread_name_prefix="scratch-mcp-runtime-copy") as pool:
+            futures = [
+                pool.submit(copy_regular_file, source_file, destination_file)
+                for source_file, destination_file in files_to_copy
+            ]
+            for future in futures:
+                future.result()
+
+
 
 
 def run_windows_appcontainer_process(
