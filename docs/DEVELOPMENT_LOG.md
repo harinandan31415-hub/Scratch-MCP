@@ -1,3 +1,14 @@
+## 2026-12-26 — Windows AppContainer lifecycle isolation
+
+- Added an opt-in Windows AppContainer backend for npm lifecycle hooks. The process starts with a fresh AppContainer profile and no declared capabilities, a cleared host environment, per-profile temporary/cache/config paths, explicit read-only runtime grants, a writable dependency staging tree, and a Job Object that bounds descendants and timeout cleanup.
+- The trusted Node executable is copied into private staging. The npm runtime package is copied only after an empty destination receives its inherited read-only AppContainer ACE; the copy traversal rejects links/reparse points and special files and checks the resulting entries before the lifecycle process starts.
+- Added a process-local lock plus a named Windows mutex around temporary ACL grants and restoration. This protects shared npm/runtime directory DACL snapshots from overlapping Scratch MCP threads and processes. An abandoned mutex fails closed because a prior process may have stopped while temporary grants were active.
+- Added native Windows integration coverage that invokes real `npm rebuild --offline`, runs a local install hook and child Node process, checks host-file and host-environment denial, checks that writes outside the allowed package tree fail, and checks that loopback networking is denied. Added copy-helper tests for nested regular files and symlink rejection.
+- Optimized the checked copy into a single traversal with bounded parallel file I/O (eight workers maximum); this avoids a second full-tree pre-scan and avoids unbounded per-file task creation.
+- Commits on this workstream include `9d220ff`, `5ffdb87`, `9037dc1`, `6d11efe`, `0e872b0`, `4d68a0f`, `1690741`, and `7cc9482`.
+- Validation checkpoint: Actions push run [51941434842](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51941434842) and PR-synchronize run [51941442756](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51941442756) were still in progress on `7cc9482`. The v4 compatibility job passed in both; the PR run's Windows native filesystem tests also passed. The AppContainer integration and pinned real-dependency smoke test had not yet completed.
+- Evidence/limitations: AppContainer is not a VM and does not create a separate host user identity; it shares the Windows kernel. The code can restore temporary DACLs on normal completion and fails closed on an abandoned coordination mutex, but abrupt process termination may still require host-side ACL inspection/recovery. The real dependency smoke test skips Playwright browser binary downloads, so it does not prove browser launch or screenshot conformance.
+
 ## 2026-12-24 — Strict-workspace transaction fix
 
 - Changed project_edit transaction staging to create its temporary work directory beside the already-authorized source project, keeping intermediate project reads inside the configured workspace.

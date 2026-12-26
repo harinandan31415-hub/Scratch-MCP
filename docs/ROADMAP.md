@@ -21,7 +21,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Stage 1 — Correctness, data integrity, and security
 
-**In progress — transaction commit integrity is covered; remaining security and isolation work is next.**
+**In progress — transaction integrity is covered; Linux bubblewrap is live-tested; Windows AppContainer is implemented and its native integration test is running in CI; pinned real-runtime setup validation remains in progress.**
 
 - [x] Fix project_edit staging under strict workspace mode; stage beside the authorized source and clean failed initialization.
 - [x] Ensure transaction initialization failure cannot leave registered sessions or temporary files behind.
@@ -43,7 +43,7 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Add a required Linux CI smoke test that executes the production-built command through real bubblewrap. It verifies host-home/process masking, environment clearing, read-only system mounts, writable staging, and host-loopback network isolation. The backend now requires the user namespace explicitly and disables nested user namespaces.
 - [x] Run a real `npm rebuild --offline` inside bubblewrap against a minimal local package and verify that its actual `install` hook executes and writes to the staged package.
 - [ ] Verify sandboxed setup against the pinned Scratch VM, TurboWarp Packager, PenguinMod, and optional Playwright dependency sets; the local fixture does not prove those real dependencies build correctly.
-- [ ] Implement and test a Windows AppContainer backend. Assess restricted tokens or a dedicated low-privilege service identity as separate controls; Job Objects alone are process-tree/resource management, not filesystem or network isolation.
+- [x] Implement the opt-in Windows AppContainer backend for npm lifecycle hooks. It uses no declared capabilities, a cleared host environment, explicit file/directory grants, a private inherited-read-only npm runtime copy, a writable dependency staging tree, a bounded Job Object, and serialized ACL grant/restore lifetimes across threads and server processes. Native integration coverage exercises npm's install hook, child Node execution, denied host-file access, denied writes outside the package tree, and loopback-network denial. The current native CI run is still validating this test; do not claim it passes until the job completes.
 - [x] Implement native Windows handle-relative/reparse-point protection for the shared path helpers. Strict Windows workspace mode fails closed if this backend is unavailable; platforms without either native backend retain a best-effort fallback.
 - [x] Replace model-controlled approval booleans as authorization with a host-owned exact-URL trust policy; model fields express intent/filtering only.
 - [x] Enforce screenshot extension HTTP(S) policy at the connection boundary: resolve and validate the complete DNS answer set, dial a pinned public IP, preserve the original TLS identity, allow exact trusted GET URLs only, and reject redirects.
@@ -126,10 +126,10 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Evaluate a restricted process identity or OS-level sandbox for hosts that explicitly enable npm lifecycle scripts; default installs suppress scripts, but opt-in execution still uses the server identity.
-2. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned transport before re-enabling it; the current loader fails closed.
+1. Complete the current Windows AppContainer and pinned Scratch/PenguinMod/TurboWarp/Playwright CI gates; repair any failures before expanding the surface.
+2. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned worker-script loading bridge before re-enabling it. Scratch VM and PenguinMod use different extension-worker pipelines; the persistent loader currently fails closed.
 3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
-4. Continue modular persistence/editing extraction behind compatibility adapters and parity tests.
+4. Add remaining adversarial/interruption/rollback coverage, then continue modular persistence/editing extraction behind compatibility adapters and parity tests.
 5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
 
 Every task should be a small reviewed change with tests. Do not begin a broad rewrite or add low-value tools while these foundational guarantees are missing.

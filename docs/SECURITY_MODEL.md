@@ -219,22 +219,47 @@ an NVM directory in the user's home are not accepted by this initial backend.
 No host home directory, host network namespace, host environment, or host
 process namespace is exposed by the configured mounts/namespaces.
 
-This does not create a separate host OS account, install a seccomp filter, or
-isolate the shared kernel; it is not a VM and does not protect against kernel
-or bubblewrap vulnerabilities. Other build hooks that require external
-downloads may fail because network access is unavailable. Windows AppContainer
-isolation has not been implemented: the
-existing Windows host opt-in remains same-identity and unsandboxed. Restricted
-tokens can reduce privileges but are not a network boundary; Job Objects add
-process-tree/resource management but do not isolate files or network. CI installs bubblewrap, Node.js, and npm. It executes a live smoke test against
-the production namespace/mount command, verifying host-home and host-process
-invisibility, environment clearing, read-only `/usr`, writable staging, and
-host-loopback network isolation. A second test invokes the real `npm rebuild
---offline` command against a minimal local package and verifies its actual
-`install` hook writes a marker inside the staged package. This proves basic
-npm lifecycle dispatch inside the sandbox, but not compatibility with the
-pinned Scratch VM, TurboWarp Packager, PenguinMod, or Playwright dependency
-sets or their full install-time behavior.
+The Linux bubblewrap backend does not create a separate host OS account,
+install a seccomp filter, or isolate the shared kernel; it is not a VM and
+does not protect against kernel or bubblewrap vulnerabilities. Other build
+hooks that require external downloads may fail because network access is
+unavailable.
+
+Windows now has an opt-in AppContainer backend selected with
+`SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX=appcontainer` together with the existing
+host-only `SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS=1` setting. It creates a
+fresh AppContainer profile with no declared capabilities, does not inherit the
+host environment, uses per-profile temporary/home/npm-cache paths, and grants
+only explicit read/execute paths plus the package staging tree that lifecycle
+hooks may modify. The Node executable is staged privately; the npm runtime
+package is copied beneath an empty destination after its inheritable
+read-only AppContainer ACE is applied, so lifecycle code cannot change the
+trusted host npm installation. Copy traversal rejects symlinks, reparse
+points, and special files and verifies copied entries are ordinary files or
+directories. A named Windows mutex and process-local lock serialize the
+temporary DACL/integrity-label snapshot, grant, process, and restore lifetime
+across Scratch MCP threads and processes. A Job Object bounds the process
+tree and terminates descendants on timeout. This is an AppContainer boundary,
+not a VM or a separate host user identity; the host kernel remains shared.
+An abandoned coordination mutex fails closed because a previous process may
+have stopped while temporary grants were active, but abrupt termination can
+still require host-side ACL inspection/recovery.
+
+The Windows native integration test runs a real npm rebuild with a local
+install hook and child Node process. It checks that a host-only secret file and
+host environment variable are unavailable, writes outside the package tree
+are denied, a host-loopback connection is denied, and the package hook can
+write its marker inside the writable dependency tree. This test is part of
+the Windows CI job; its result must be confirmed from the run before calling
+the backend validated. CI separately tests Linux bubblewrap with a live
+namespace/mount probe and a real `npm rebuild --offline` local-hook fixture.
+
+The pinned Scratch VM, PenguinMod VM, TurboWarp Packager, scaffolding, LinkeDOM,
+and Playwright dependency smoke test is also running in CI. It validates the
+exact configured versions, PenguinMod commit pin, VM construction, module
+imports, and scaffolding export resolution. Playwright browser binaries are
+intentionally not downloaded in that offline lifecycle phase, so this does
+not establish browser launch or screenshot conformance.
 
 
 ## Extension URL and screenshot network policy
