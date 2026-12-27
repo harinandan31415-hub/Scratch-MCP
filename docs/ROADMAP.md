@@ -21,7 +21,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Stage 1 — Correctness, data integrity, and security
 
-**In progress — transaction integrity now has a commit-refusal recovery regression in CI; Linux bubblewrap is live-tested; the Windows AppContainer backend is implemented but its latest native integration run was superseded before completion; pinned Scratch/PenguinMod/TurboWarp/Playwright setup validation must be reconfirmed on the current head.**
+**In progress — the commit-refusal transaction regression and full Ubuntu suite pass on code commit 014e498 (188 tests); native Windows filesystem tests pass, while the Windows AppContainer confinement and pinned Scratch/PenguinMod/TurboWarp/Playwright smoke-test jobs remain in progress on the current push workflow.**
 
 - [x] Fix project_edit staging under strict workspace mode; stage beside the authorized source and clean failed initialization.
 - [x] Ensure transaction initialization failure cannot leave registered sessions or temporary files behind.
@@ -33,7 +33,7 @@ The modular Python package is the source of truth. A single-file build is option
 - [x] Run sb2gs decompilation from the authorized source project's parent; keep other external-process working directories explicitly authorized or host-owned.
 - [x] Add no-follow archive reads, same-directory atomic ProjectStore publication, and exclusive SHA-256-verified backup creation using POSIX descriptor-relative and native Windows handle-relative helpers.
 - [x] Add path-swap regressions for ProjectStore load/save, notes read/write, fingerprint/cached project reads, transaction-begin staging, batch snapshot/rollback, directory-relative snapshot-file deletion, and recursive transaction-directory cleanup.
-- [ ] Pass the new regression proving a failed supplied commit-test suite leaves the transaction and staged archive intact and allows a later successful commit (test added in 014e498; current-head CI pending).
+- [x] Prove a failed supplied commit-test suite leaves the transaction and staged archive intact and allows a later successful commit. Test added in 014e498 and passed in both Ubuntu compatibility jobs (188 tests each; push run 52056209398 and PR run 52056212686).
 - [x] Make recursive transaction cleanup parent-anchor-relative: POSIX uses shutil.rmtree(..., dir_fd=...) only with CPython's symlink-attack-resistant fd implementation; Windows enumerates and deletes children by retained native handles and never traverses reparse points. Cleanup errors remain observable and retryable where a session exists.
 - [x] Create and authorize the host-managed runtime root using descriptor-relative POSIX or native Windows directory-handle traversal; publish sidecar.js/package.json through the same retained root anchor.
 - [x] Anchor npm lockfile generation, npm ci, and Node sidecar startup to the retained runtime directory: POSIX passes `/proc/self/fd/<fd>` through exec; Windows retains the full ancestor handle chain until process creation returns. Strict mode fails closed without a safe cwd mechanism; non-strict modes preserve the pathname fallback.
@@ -129,7 +129,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Complete current-head CI for 014e498: confirm all v4 compatibility tests, the Windows AppContainer integration test, and the pinned Scratch/PenguinMod/TurboWarp/Playwright dependency smoke test. The preceding 203b22c runs were canceled when the next branch commit superseded them (cancel-in-progress: true); the canceled steps are incomplete evidence, not passes or product failures.
+1. Complete current-head CI for code commit 014e498. Push run 52056209398 has passed the Ubuntu compatibility job and the 22 native Windows filesystem tests; the Windows AppContainer confinement and pinned dependency smoke-test steps remain in progress. The older 203b22c and initial 014e498 PR attempts were superseded by later branch updates and canceled; canceled steps are incomplete evidence, not passes or product failures.
 2. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned worker-script loading bridge before re-enabling it. Scratch VM and PenguinMod use different extension-worker pipelines; the persistent loader currently fails closed.
 3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
 4. Add remaining adversarial/interruption/rollback coverage, then continue modular persistence/editing extraction behind compatibility adapters and parity tests.

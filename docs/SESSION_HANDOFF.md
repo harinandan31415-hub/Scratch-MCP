@@ -10,27 +10,27 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Current checkpoint — December 27, 2026
 
-Live GitHub verification confirms that v5-next and draft PR [#2](https://github.com/harinandan31415-hub/Scratch-MCP/pull/2) currently point to [014e498](https://github.com/harinandan31415-hub/Scratch-MCP/commit/014e4980b55ea8a084520751f106a3f3a5ed3603acb61504f158e62fb91cc4c0). PR #2 is open, unmerged, and still draft against v5-foundation (37a2fa00439a73ce46ff3c9131d29f903c946d51). The original main branch remains untouched.
+Live GitHub verification confirms that `v5-next` contains tested implementation commit [`014e498`](https://github.com/harinandan31415-hub/Scratch-MCP/commit/014e4980b55ea8a084520751f106a3f3a5ed3603acb61504f158e62fb91cc4c0) followed by documentation-only updates. Draft PR [#2](https://github.com/harinandan31415-hub/Scratch-MCP/pull/2) remains open, unmerged, and targeted at `v5-foundation`. The original `main` branch remains untouched.
 
-Commit 014e498 adds test_project_edit_commit_keeps_transaction_open_when_regression_tests_fail to tests/test_path_integration.py. It stages a valid CommitCandidate sprite, injects a failed _impl_vm_run_test result, and verifies the runner receives the staged path, supplied tests, and engine="builtin". It then asserts that the original project bytes, staged archive bytes, applied history, and same registered session are unchanged. The test retries with a passing result and verifies the test result is returned, the sprite is saved, and the transaction is removed. Cleanup is protected by finally.
+Commit `014e498` adds `test_project_edit_commit_keeps_transaction_open_when_regression_tests_fail` to `tests/test_path_integration.py`. It stages a valid `CommitCandidate` sprite, injects a failed `_impl_vm_run_test` result, and verifies that the runner receives the staged path, supplied tests, and `engine="builtin"`. It asserts the original project bytes, staged archive bytes, applied history, and same registered session remain unchanged. It retries with a passing result and verifies the result is returned, the sprite is saved, and the transaction is removed. Cleanup is protected by `finally`.
 
-### Current-head CI
+### Current-head validation
 
-- Push run [52056209398](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52056209398) and PR run [52056212686](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52056212686) were created for 014e498. At the latest poll, all three jobs in each run were still in progress; do not report the new regression as passing until the workflows complete.
-- On the immediately preceding head 203b22c, the Ubuntu compatibility job passed (187 tests, as reported by that PR run), and the native Windows filesystem suite passed 22 tests. The two prior workflow attempts [52055632736](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52055632736) and [52055636773](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52055636773) were superseded by the new push. The workflow declares concurrency.cancel-in-progress: true, and logs show the Windows AppContainer integration test and pinned-dependency setup process were canceled when the old attempts were stopped. These are incomplete checks, not confirmed functional failures or successful gates.
-- Earlier Linux bubblewrap and pinned dependency validations remain recorded below. The current-head rerun is still needed to establish a complete latest-code result.
+- Push workflow [52056209398](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52056209398) was triggered by implementation commit `014e498`. Its Ubuntu compatibility job passed all 188 tests, including the new regression, and passed compile, frozen v4 contract/CLI, legacy self-test, deterministic bundle, and generated-bundle self-test gates. Its Windows native filesystem suite passed 22 tests. At the latest poll, the Windows AppContainer process-confinement step and pinned Scratch/PenguinMod/TurboWarp/Playwright dependency smoke test were still in progress; do not claim either gate has passed until completion.
+- PR workflow [52056212686](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52056212686) also passed the 188-test Ubuntu job, including the regression. Its slower Windows and pinned-dependency jobs were canceled when later documentation-only PR commits superseded that attempt (`cancel-in-progress: true`). A replacement PR run was observed, but the stable implementation-push run above is the primary current-code execution evidence.
+- Earlier `203b22c` workflow attempts were canceled after the next branch commit superseded them. Their Windows native filesystem tests passed 22 cases, but AppContainer and pinned dependency steps were canceled before completion. These canceled steps are incomplete evidence, not functional failures or successful gates.
 
-Remote HTTP(S) custom-extension loads in the persistent Node VM remain deliberately disabled until an audited connection-pinned transport exists. Screenshot worker behavior still needs validation in matching Scratch/TurboWarp/PenguinMod runtimes: classic importScripts paths are rebased, self.location.href remains the Blob bootstrap URL, and SharedWorker is blocked. Keep the frozen v4 contract and all security boundaries intact.
+Remote HTTP(S) custom-extension loads in the persistent Node VM remain deliberately disabled until an audited connection-pinned transport exists. Screenshot worker behavior still needs validation in matching Scratch/TurboWarp/PenguinMod runtimes: classic `importScripts` paths are rebased, `self.location.href` remains the Blob bootstrap URL, and SharedWorker is blocked. Keep the frozen v4 contract and all security boundaries intact.
 
 ## Branch and repository state
 
-- Current working branch: v5-next; current code commit: [014e498](https://github.com/harinandan31415-hub/Scratch-MCP/commit/014e4980b55ea8a084520751f106a3f3a5ed3603acb61504f158e62fb91cc4c0).
-- PR #2: open, unmerged, draft, head v5-next, base v5-foundation. Keep it in draft; do not merge or mark it ready.
-- main remains the original v4.0.0 baseline. Do not write to it.
+- Work exclusively on `v5-next`; the tested implementation commit is `014e498`, with documentation-only updates on top of it.
+- PR #2 remains open and draft, with base `v5-foundation`. Keep it in draft; do not merge or mark ready.
+- `main` remains the original v4.0.0 baseline and must not be modified.
 - Frozen v4 compatibility remains 59 tools and 7 resources. Exact tool/resource contract checks are part of the Ubuntu workflow.
-- The v5 regression workflow contains three gates: Ubuntu compatibility/self-tests/bundle checks, native Windows filesystem and AppContainer tests, and pinned runtime dependency setup/smoke tests under Linux bubblewrap.
-- The current-head runs and cancellation evidence are recorded in the checkpoint above. No local test execution occurred in this session because no repository checkout is mounted in the execution environment; use current-head GitHub Actions as the execution evidence.
-- npm lifecycle hooks remain disabled by default; the host-only opt-in and platform sandbox policies described below remain required. The AppContainer implementation is present, but do not mark its latest native integration gate complete until the current-head run finishes.
+- The three regression workflow gates are Ubuntu compatibility/self-tests/bundle checks, native Windows filesystem and AppContainer tests, and pinned runtime dependency setup/smoke tests under Linux bubblewrap.
+- No local test execution occurred in this session because no repository checkout is mounted in the execution environment; GitHub Actions ran the full suite on the implementation commit.
+- npm lifecycle hooks remain disabled by default. The host-only opt-in and platform sandbox policies described below remain required. The AppContainer implementation exists, but its current-head native integration gate is pending.
 
 ## Current implementation facts
 
@@ -68,14 +68,14 @@ Remote HTTP(S) custom-extension loads in the persistent Node VM remain deliberat
 
 ## Remaining engineering concerns
 
-1. Complete and interpret all three current-head CI jobs for 014e498. Specifically confirm the Windows AppContainer child-process/readonly-runtime confinement test and the pinned Scratch VM, TurboWarp Packager, PenguinMod, and optional Playwright install/import smoke tests. The previous head's unfinished steps were canceled by workflow concurrency and are not evidence either way.
+1. Complete current-head push CI for implementation commit 014e498. The 188-test Ubuntu job and 22 native Windows filesystem tests passed; the AppContainer child-process confinement test and pinned Scratch VM, TurboWarp Packager, PenguinMod, and optional Playwright install/import smoke test are still in progress at the latest check.
 2. If remote support is required in the persistent Node VM, add a connection-pinned worker-script loading bridge before re-enabling remote custom extensions; the current path fails closed.
-3. Validate screenshot worker semantics against real Scratch/TurboWarp/PenguinMod projects. Classic importScripts relative URLs are rebased to the original worker script URL, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
+3. Validate screenshot worker semantics against real Scratch/TurboWarp/PenguinMod projects. Classic `importScripts` relative URLs are rebased to the original worker script URL, but `self.location.href` remains the Blob bootstrap URL and SharedWorker is blocked.
 4. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by built-in self-tests or package import smoke tests.
 
 ## Next task order
 
-1. Finish current-head CI and fix any demonstrated failure without weakening the security boundary or frozen v4 contract.
+1. Finish current-head Windows AppContainer and pinned runtime dependency CI gates; fix only demonstrated failures without weakening security boundaries or the frozen v4 contract.
 2. Implement the connection-pinned persistent Node VM extension transport only if remote custom-extension loading is required.
 3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes.
 4. Continue adversarial/interruption/rollback/cross-client coverage and modular persistence/editing extraction behind compatibility adapters and parity tests.
@@ -84,7 +84,7 @@ Remote HTTP(S) custom-extension loads in the persistent Node VM remain deliberat
 ## Working rules
 
 - Keep changes test-first, small, and reviewable.
-- Preserve main as the original baseline and work only on v5-next.
+- Preserve `main` as the original baseline and work only on `v5-next`.
 - Keep PR #2 open and in draft.
 - Do not change the 59-tool / 7-resource v4 contract.
 - Never claim runtime/editor parity or a security gate passes without matching evidence.
