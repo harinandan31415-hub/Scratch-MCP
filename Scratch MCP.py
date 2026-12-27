@@ -4830,7 +4830,16 @@ async function handle(method, params = {}) {
       }
       await terminateScratchVmExtensionWorkers();
       vm = loadVM(engine, extensionPolicy);
-      await vm.loadProject(buf);
+      try {
+        await vm.loadProject(buf);
+      } catch (loadError) {
+        if (typeof vm.stopAll === 'function') vm.stopAll();
+        if (typeof vm.quit === 'function') vm.quit();
+        vm = null;
+        loadedPath = null;
+        await terminateScratchVmExtensionWorkers();
+        throw loadError;
+      }
       loadedPath = params.path;
       return snapshot('summary');
     }

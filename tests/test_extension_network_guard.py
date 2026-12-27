@@ -112,6 +112,22 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("setTimeout", setup)
 
 
+    def test_failed_node_vm_project_load_retires_partial_extension_workers(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        load_start = source.index("case 'load': {", source.index("async function handle(method"))
+        load_end = source.index("case 'greenFlag':", load_start)
+        load_handler = source[load_start:load_end]
+        self.assertIn("catch (loadError)", load_handler)
+        self.assertIn("if (typeof vm.stopAll === 'function') vm.stopAll();", load_handler)
+        self.assertIn("if (typeof vm.quit === 'function') vm.quit();", load_handler)
+        self.assertIn("vm = null;", load_handler)
+        self.assertIn("loadedPath = null;", load_handler)
+        self.assertIn("await terminateScratchVmExtensionWorkers();", load_handler)
+        self.assertLess(
+            load_handler.index("vm = null;"),
+            load_handler.index("await terminateScratchVmExtensionWorkers();", load_handler.index("catch (loadError)")),
+        )
+
     def test_reloading_node_vm_terminates_previous_scratch_extension_workers(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
         self.assertIn("const scratchVmExtensionWorkers = new Set()", source)

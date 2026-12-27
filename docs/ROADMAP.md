@@ -134,7 +134,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Validate the new connection-pinned Scratch VM worker bridge on the current v5-next head while public vm_load remains disabled. Required evidence: Ubuntu regression/source-contract tests, Windows security jobs, installed-package verification of the real Node worker bundle, and the end-to-end sidecar .sb3 load probe. Do not count the parent head's green CI as validation of this new code.
+1. Validate the new connection-pinned Scratch VM worker bridge on the current v5-next head while public vm_load remains disabled. Required evidence: Ubuntu regression/source-contract tests, Windows security jobs, installed-package verification of the real Node worker bundle, and the end-to-end sidecar .sb3 load/redirect/failure-cleanup probe. Do not count the parent head's green CI as validation of this new code.
 2. Expand adversarial transport coverage for redirects, invalid pins, malformed/oversized responses, unsupported worker paths, and HTTP/TLS hostname behavior. Keep host trust and explicit URL selection as separate requirements.
 3. Check compatibility against representative trusted Scratch extensions. Document the current intentional limits: no extension-owned network APIs, no relative importScripts, and no claim of OS-level isolation for the Node VM context.
 4. Implement a separate, independently reviewed PenguinMod worker bridge before considering any remote PenguinMod custom extension support. Keep that path fail-closed.

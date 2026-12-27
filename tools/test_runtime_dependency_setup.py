@@ -86,6 +86,13 @@ Scratch.extensions.register({
                 "path": self.path,
                 "host": self.headers.get("Host", ""),
             })
+            if self.path == "/redirect.js":
+                self.send_response(302)
+                self.send_header("Location", "/extension.js")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
             if self.path != "/extension.js":
                 self.send_error(404)
                 return
@@ -189,8 +196,46 @@ Scratch.extensions.register({
         if not isinstance(result, dict):
             raise RuntimeError("Pinned Scratch worker probe returned a non-object VM result.")
 
+        # A redirect must fail closed without following its Location header. The
+        # failed project load must also retire its partially initialized worker.
+        redirect_url = f"http://extension-fixture.example:{port}/redirect.js"
+        redirect_project = json.loads(json.dumps(project))
+        redirect_project["extensionURLs"] = {"bridgeprobe": redirect_url}
+        redirect_project_path = temporary_root / "scratch-worker-bridge-redirect.sb3"
+        with zipfile.ZipFile(redirect_project_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("project.json", json.dumps(redirect_project))
+            archive.writestr(asset_id + ".svg", svg)
+        try:
+            client.call("load", {
+                "path": str(redirect_project_path),
+                "engine": "turbowarp",
+                "allowedExtensionUrls": [redirect_url],
+                "allowedExtensionHosts": {"extension-fixture.example": "127.0.0.1"},
+            })
+        except Exception:
+            pass
+        else:
+            raise RuntimeError("The pinned Scratch worker accepted an HTTP redirect.")
+        expected_requests = [
+            {
+                "method": "GET",
+                "path": "/extension.js",
+                "host": expected_host,
+            },
+            {
+                "method": "GET",
+                "path": "/redirect.js",
+                "host": expected_host,
+            },
+        ]
+        if requests != expected_requests:
+            raise RuntimeError(
+                "The pinned Scratch worker followed a redirect or made an unexpected request: "
+                + repr(requests)
+            )
+
         # Loading another project through the same persistent sidecar must retire
-        # the previous project's custom worker before starting the replacement VM.
+        # the previous project's worker before starting the replacement VM.
         clean_project = json.loads(json.dumps(project))
         clean_project["targets"][0]["blocks"] = {}
         clean_project["extensions"] = []
@@ -207,12 +252,14 @@ Scratch.extensions.register({
         })
         if not isinstance(reloaded, dict):
             raise RuntimeError("Scratch worker cleanup reload returned a non-object VM result.")
-        if len(requests) != 1:
+        if requests != expected_requests:
             raise RuntimeError("Reloading an extension-free project unexpectedly fetched another script.")
 
         return {
             "loaded": True,
             "reload_after_custom_extension": True,
+            "redirect_rejected": True,
+            "failed_extension_worker_cleaned_up": True,
             "request_method": requests[0]["method"],
             "request_host": requests[0]["host"],
             "request_path": requests[0]["path"],

@@ -379,3 +379,10 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - The internal CI smoke probe continues to invoke the Node sidecar directly with a test-owned loopback server. This validates the bridge without enabling it through the public MCP tool path.
 - Added a regression asserting that the host gate occurs before connection-time DNS pinning and before the sidecar load call. PenguinMod remains independently blocked.
 - Remove or relax this gate only after a current-head CI run executes and passes the complete real worker integration probe.
+
+
+## 2026-12-27 — Clean up partial Scratch VM loads on extension failure
+
+- A failed Scratch project load can occur after an extension worker has started (for example, a redirect or an invalid response). Added a load-error path that stops/quits the partial VM, clears its loaded-project state, terminates all tracked workers, and rethrows the original load error.
+- Extended the real loopback smoke fixture with a redirecting extension endpoint. The probe requires the sidecar load to fail, confirms the redirect target is never requested, then loads a clean project through the same sidecar to prove the failed worker was retired.
+- Added a regression assertion for load-error cleanup ordering. Remote extensions remain host-gated until this expanded integration probe completes successfully on a runner.
