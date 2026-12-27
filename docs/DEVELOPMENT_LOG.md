@@ -354,3 +354,10 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Added source-contract tests and extended the dependency smoke probe to verify the actual installed worker bundle and perform an end-to-end .sb3 sidecar load against a loopback-only test fixture. The fixture deliberately injects a literal loopback pin directly into the sidecar solely to test connection pinning and Host preservation; production Python URL resolution rejects private/loopback DNS answers.
 - Important limitation: node:vm is not OS process isolation. The restricted context does not expose process, require, fetch, DOM, or worker/network APIs, but this must not be claimed as protection against Node/V8 sandbox escape vulnerabilities. Extension-owned API requests and relative importScripts are currently unsupported. PenguinMod remains fail-closed.
 - Validation status at the time of this log update: implementation/test/documentation blobs are prepared for the v5-next atomic commit; fresh CI must validate this bridge. The pre-change parent-head CI is not evidence that the bridge passes. No local test execution was possible because no checkout is mounted.
+
+
+## 2026-12-27 — Correct the worker-context source assertion
+
+- The first CI run for bridge commit fe93804 compiled the server, built the portable bundle, captured the frozen compatibility contracts, and ran 199 Ubuntu tests. 198 tests passed; one new source-contract test failed because its string extraction continued past the sandbox setup array and accidentally included the trusted worker bootstrap's host-side require call.
+- Narrowed the test extraction to stop at the setup array's .join boundary. The assertion now examines only the code injected into the custom extension context, while the end-to-end extension fixture independently checks that process, require, and fetch are absent at runtime.
+- This is a test-only correction; it does not change runtime behavior or the frozen 59-tool / 7-resource contract. Fresh push and PR CI must validate the follow-up commit.

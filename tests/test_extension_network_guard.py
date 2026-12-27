@@ -101,7 +101,10 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("codeGeneration: {strings: false, wasm: false}", worker)
         self.assertIn("globalThis.__scratchMcpRegisterNative", worker)
         self.assertIn("delete sandboxContext.__scratchMcpRegisterNative", worker)
-        setup = worker.split("const setupSource = [", 1)[1].split("].join('\\\\n');", 1)[0]
+        setup_start = worker.index("const setupSource = [")
+        setup_end = worker.index("].join(", setup_start)
+        self.assertGreater(setup_end, setup_start)
+        setup = worker[setup_start:setup_end]
         self.assertNotIn("process", setup)
         self.assertNotIn("require", setup)
         self.assertNotIn("fetch", setup)

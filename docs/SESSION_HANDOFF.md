@@ -29,7 +29,7 @@ PenguinMod custom remote extensions remain disabled: its URL rewriting, hash che
 
 ## Branch and repository state
 
-- Work exclusively on v5-next; read the exact live head before editing. The worker-bridge implementation follows parent head 37dae4b.
+- Work exclusively on v5-next; current bridge commit fe93804 is followed by the regression-test extraction correction. Read the live head and fresh CI before each edit.
 - PR #2 remains open and draft, with base `v5-foundation`. Keep it in draft; do not merge or mark ready.
 - `main` remains the original v4.0.0 baseline and must not be modified.
 - Frozen v4 compatibility remains 59 tools and 7 resources. Exact tool/resource contract checks are part of the Ubuntu workflow.
