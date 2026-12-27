@@ -128,6 +128,18 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         )
         self.assertIn("if (typeof vm.quit === 'function') vm.quit();", load_handler)
 
+    def test_persistent_scratch_extension_bridge_remains_host_gated_until_ci_validation(self) -> None:
+        python_source = SOURCE.read_text(encoding="utf-8")
+        vm_load_start = python_source.index("    def vm_load(")
+        vm_load_end = python_source.index("\n    @mcp.tool()", vm_load_start)
+        vm_load = python_source[vm_load_start:vm_load_end]
+        gate = vm_load.index('SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER')
+        dns_pin = vm_load.index("_resolve_extension_host_addresses(trusted_urls)")
+        sidecar_send = vm_load.index('NODE_SIDECAR.call("load"')
+        self.assertLess(gate, dns_pin)
+        self.assertLess(gate, sidecar_send)
+        self.assertIn("until the pinned worker integration tests pass on the current head", vm_load)
+
     def test_penguinmod_custom_extensions_remain_disabled_in_node_vm(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
         load_start = source.index("function loadVM(engine, extensionPolicy")

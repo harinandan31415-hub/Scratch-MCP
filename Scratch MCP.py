@@ -11604,6 +11604,15 @@ def build_server(transport: str = "stdio") -> Any:
                 requested_urls=allowed_extension_urls,
                 enable_remote=allow_remote_extensions,
             )
+            if trusted_urls and os.environ.get(
+                "SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER", ""
+            ).strip() != "1":
+                raise PermissionError(
+                    "Persistent Node VM remote Scratch extensions remain disabled until "
+                    "the pinned worker integration tests pass on the current head. "
+                    "After validation, a host administrator may explicitly set "
+                    "SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER=1."
+                )
             if trusted_urls and use_engine == "penguinmod":
                 raise PermissionError(
                     "PenguinMod Node VM remote custom extensions remain disabled: "

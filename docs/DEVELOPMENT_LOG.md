@@ -370,3 +370,12 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - Extended the real pinned-dependency sidecar probe to load a custom-extension project and then load an extension-free project through the same persistent sidecar. The second load exercises worker cleanup and confirms it does not trigger an additional script fetch.
 - Added a source-contract regression proving the cleanup ordering and worker registry behavior.
 - Fresh CI is required; the prior bridge CI attempts were affected by runner allocation failures and are not evidence for this lifecycle change.
+
+
+## 2026-12-27 — Keep remote extension execution gated pending CI evidence
+
+- The bridge implementation and end-to-end dependency smoke probe are present, but the current GitHub Actions attempts have not reached runners (jobs fail immediately with runner_id=0 and zero steps). They therefore cannot be used as successful integration evidence.
+- Added a host-only rollout gate to Python vm_load: remote Scratch extension URLs remain blocked before DNS resolution and before the project is sent to the Node sidecar unless SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER=1 is set by the host administrator.
+- The internal CI smoke probe continues to invoke the Node sidecar directly with a test-owned loopback server. This validates the bridge without enabling it through the public MCP tool path.
+- Added a regression asserting that the host gate occurs before connection-time DNS pinning and before the sidecar load call. PenguinMod remains independently blocked.
+- Remove or relax this gate only after a current-head CI run executes and passes the complete real worker integration probe.
