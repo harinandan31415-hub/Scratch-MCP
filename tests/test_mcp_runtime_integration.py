@@ -172,6 +172,69 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 async with Client(
                                     streamable_http_client("http://localhost:8000/mcp", http_client=http_a)
                                 ) as client_a:
+                                    # Verify the actual SDK-exposed protocol surface, not only the
+                                    # statically parsed Python decorators and legacy CLI output.
+                                    frozen = json.loads(
+                                        (ROOT / "baseline" / "v4-tool-contracts.json").read_text(
+                                            encoding="utf-8"
+                                        )
+                                    )
+                                    live_tool_result = await client_a.list_tools()
+                                    live_tools = {tool.name: tool for tool in live_tool_result.tools}
+                                    self.assertEqual(
+                                        sorted(live_tools),
+                                        frozen["tool_names"],
+                                        "The live MCP tools/list surface must preserve the frozen v4 names.",
+                                    )
+                                    self.assertEqual(len(live_tools), frozen["tool_count"])
+
+                                    expected_tools = {tool["name"]: tool for tool in frozen["tools"]}
+                                    for name, tool in live_tools.items():
+                                        expected = expected_tools[name]
+                                        self.assertEqual(
+                                            tool.description or "",
+                                            expected["description"],
+                                            f"Live description drifted for {name}.",
+                                        )
+                                        live_schema = tool.inputSchema
+                                        expected_schema = expected["input_schema"]
+                                        self.assertEqual(
+                                            set(live_schema.get("properties", {})),
+                                            set(expected_schema.get("properties", {})),
+                                            f"Live parameter names drifted for {name}.",
+                                        )
+                                        self.assertEqual(
+                                            set(live_schema.get("required", [])),
+                                            set(expected_schema.get("required", [])),
+                                            f"Live required parameters drifted for {name}.",
+                                        )
+
+                                    live_resource_result = await client_a.list_resources()
+                                    live_resources = {
+                                        str(resource.uri): resource
+                                        for resource in live_resource_result.resources
+                                    }
+                                    expected_resources = {
+                                        resource["uri"]: resource for resource in frozen["resources"]
+                                    }
+                                    self.assertEqual(
+                                        set(live_resources),
+                                        set(expected_resources),
+                                        "The live MCP resources/list surface must preserve the frozen v4 URIs.",
+                                    )
+                                    self.assertEqual(
+                                        len(live_resources),
+                                        frozen["resource_count"],
+                                    )
+                                    for uri, resource in live_resources.items():
+                                        expected = expected_resources[uri]
+                                        self.assertEqual(resource.name, expected["name"])
+                                        self.assertEqual(
+                                            resource.description or "",
+                                            expected["description"],
+                                            f"Live resource description drifted for {uri}.",
+                                        )
+
                                     # Both principals load the same file but get independent VMs.
                                     await self._load(client_a, shared_project)
                                     await self._load(client_b, shared_project)
