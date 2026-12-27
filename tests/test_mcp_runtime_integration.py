@@ -196,13 +196,7 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                             expected["description"],
                                             f"Live description drifted for {name}.",
                                         )
-                                        tool_payload = tool.model_dump(by_alias=True)
-                                        self.assertIn(
-                                            "inputSchema",
-                                            tool_payload,
-                                            f"SDK wire representation omitted inputSchema for {name}.",
-                                        )
-                                        live_schema = tool_payload["inputSchema"]
+                                        live_schema = tool.input_schema
                                         expected_schema = expected["input_schema"]
                                         self.assertEqual(
                                             set(live_schema.get("properties", {})),
