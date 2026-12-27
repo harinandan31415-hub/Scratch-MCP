@@ -502,6 +502,113 @@ class LegacyPathIntegrationTests(unittest.TestCase):
         self.assertTrue(first.startswith("stdio:"))
 
 
+    def test_project_edit_commit_keeps_transaction_open_when_regression_tests_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            workspace.mkdir()
+            project_path = workspace / "project.sb3"
+            self._write_minimal_project(project_path)
+            original_bytes = project_path.read_bytes()
+            env = {
+                "SCRATCH_MCP_PATH_MODE": "strict",
+                "SCRATCH_MCP_WORKSPACE_ROOTS": str(workspace),
+            }
+
+            with patch.dict(os.environ, env, clear=False):
+                begun = LEGACY._impl_project_edit_impl("begin", path=str(project_path))
+                transaction_id = begun["transaction_id"]
+                session = LEGACY._EDIT_SESSIONS[transaction_id]
+                staged_path = Path(session["staged_path"])
+                try:
+                    applied = LEGACY._impl_project_edit_impl(
+                        "apply",
+                        transaction_id=transaction_id,
+                        actions=[{
+                            "op": "target_manage",
+                            "params": {"action": "create", "name": "CommitCandidate"},
+                        }],
+                    )
+                    self.assertEqual(applied["status"], "staged")
+                    staged_before_failure = staged_path.read_bytes()
+                    applied_before_failure = list(session["applied"])
+                    supplied_tests = [{
+                        "assert": "prop",
+                        "target": "CommitCandidate",
+                        "prop": "name",
+                        "equals": "CommitCandidate",
+                    }]
+                    failed_result = {
+                        "passed": False,
+                        "errors": ["injected failure"],
+                    }
+
+                    with patch.object(
+                        LEGACY, "_impl_vm_run_test", return_value=failed_result
+                    ) as run_test:
+                        with self.assertRaisesRegex(
+                            ValueError,
+                            "Commit refused: supplied regression tests failed",
+                        ):
+                            LEGACY._impl_project_edit_impl(
+                                "commit",
+                                transaction_id=transaction_id,
+                                tests=supplied_tests,
+                            )
+
+                    run_test.assert_called_once_with(
+                        str(staged_path), supplied_tests, engine="builtin"
+                    )
+                    self.assertIn(transaction_id, LEGACY._EDIT_SESSIONS)
+                    self.assertIs(
+                        LEGACY._EDIT_SESSIONS[transaction_id],
+                        session,
+                        "A refused commit must retain the same active transaction session.",
+                    )
+                    self.assertEqual(
+                        staged_path.read_bytes(),
+                        staged_before_failure,
+                        "A failed regression gate must not mutate the staged archive.",
+                    )
+                    self.assertEqual(
+                        session["applied"],
+                        applied_before_failure,
+                        "A failed regression gate must preserve the transaction's applied history.",
+                    )
+                    self.assertEqual(
+                        project_path.read_bytes(),
+                        original_bytes,
+                        "A failed regression gate must not publish staged changes.",
+                    )
+
+                    successful_result = {
+                        "passed": True,
+                        "errors": [],
+                    }
+                    with patch.object(
+                        LEGACY, "_impl_vm_run_test", return_value=successful_result
+                    ) as successful_run_test:
+                        committed = LEGACY._impl_project_edit_impl(
+                            "commit",
+                            transaction_id=transaction_id,
+                            tests=supplied_tests,
+                        )
+
+                    successful_run_test.assert_called_once_with(
+                        str(staged_path), supplied_tests, engine="builtin"
+                    )
+                    self.assertEqual(committed["status"], "committed")
+                    self.assertEqual(committed["test_result"], successful_result)
+                    saved_project, _ = LEGACY.ProjectStore.load(str(project_path))
+                    saved_names = {
+                        target["name"] for target in saved_project["targets"]
+                    }
+                    self.assertIn("CommitCandidate", saved_names)
+                    self.assertNotIn(transaction_id, LEGACY._EDIT_SESSIONS)
+                finally:
+                    pending = LEGACY._EDIT_SESSIONS.pop(transaction_id, None)
+                    if pending is not None:
+                        LEGACY._edit_cleanup(pending)
+
     def test_project_edit_commit_reports_cleanup_pending_after_save(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             workspace = Path(td) / "workspace"
