@@ -132,6 +132,8 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             shared_project = Path(directory) / "shared.sb3"
             switched_project = Path(directory) / "owner-a-second.sb3"
+            invalid_project = Path(directory) / "invalid-project.sb3"
+            invalid_project.write_bytes(b"not a valid Scratch project archive")
             LEGACY._impl_project_create(
                 str(shared_project),
                 stage_name="Stage",
@@ -148,6 +150,7 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
             shared_key_a: tuple[str, str] | None = None
             shared_key_b: tuple[str, str] | None = None
             switched_key_a: tuple[str, str] | None = None
+            failed_key_a: tuple[str, str] | None = None
             try:
                 with patch.object(
                     LEGACY,
@@ -249,6 +252,31 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     canonical_shared = os.path.normcase(str(shared_project.resolve()))
                                     shared_key_a = (owner_a, canonical_shared)
                                     shared_key_b = (owner_b, canonical_shared)
+
+                                    # A failed load must not publish a half-initialized session
+                                    # as this client's active project or affect another principal.
+                                    failed_key_a = (
+                                        owner_a,
+                                        os.path.normcase(str(invalid_project.resolve())),
+                                    )
+                                    failed_load = await client_a.call_tool(
+                                        "vm_load",
+                                        {"path": str(invalid_project), "engine": "builtin"},
+                                    )
+                                    self.assertTrue(
+                                        failed_load.is_error,
+                                        "The invalid project must be rejected by the real MCP tool.",
+                                    )
+                                    self.assertEqual(
+                                        (await self._inspect(client_a, "summary"))["projectPath"],
+                                        str(shared_project.resolve()),
+                                        "Failed loads must preserve the previous active project.",
+                                    )
+                                    self.assertEqual(
+                                        (await self._inspect(client_b, "summary"))["projectPath"],
+                                        str(shared_project.resolve()),
+                                        "A failed load by one client must not affect another client's project.",
+                                    )
                                     self.assertIn(shared_key_a, LEGACY._RUNTIME_SESSIONS)
                                     self.assertIn(shared_key_b, LEGACY._RUNTIME_SESSIONS)
                                     self.assertIsNot(
@@ -379,3 +407,5 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     LEGACY._discard_runtime_session(*shared_key_b)
                 if switched_key_a is not None:
                     LEGACY._discard_runtime_session(*switched_key_a)
+                if failed_key_a is not None:
+                    LEGACY._discard_runtime_session(*failed_key_a)
