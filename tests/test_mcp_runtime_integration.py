@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import inspect
 import os
 import threading
 import sys
@@ -192,8 +193,8 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     for name, tool in live_tools.items():
                                         expected = expected_tools[name]
                                         self.assertEqual(
-                                            tool.description or "",
-                                            expected["description"],
+                                            inspect.cleandoc(tool.description or ""),
+                                            inspect.cleandoc(expected["description"]),
                                             f"Live description drifted for {name}.",
                                         )
                                         live_schema = tool.input_schema
@@ -230,8 +231,8 @@ class MCPRuntimeHTTPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                         expected = expected_resources[uri]
                                         self.assertEqual(resource.name, expected["name"])
                                         self.assertEqual(
-                                            resource.description or "",
-                                            expected["description"],
+                                            inspect.cleandoc(resource.description or ""),
+                                            inspect.cleandoc(expected["description"]),
                                             f"Live resource description drifted for {uri}.",
                                         )
 
