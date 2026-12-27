@@ -611,6 +611,59 @@ def _trusted_extension_urls_for_project(
     return sorted(project_urls)
 
 
+def _node_vm_extension_load_plan(
+    project_data: dict[str, Any],
+    *,
+    requested_urls: Optional[list[str]] = None,
+    enable_remote: bool = False,
+) -> list[str]:
+    """Return the fully host-trusted URL set, or refuse incomplete Node VM policy.
+
+    This is a policy preflight only. The persistent Node VM remains unable to
+    execute remote custom extensions until its editor-specific worker bridge can
+    enforce connection-pinned script loading.
+    """
+    if not isinstance(project_data, dict):
+        raise TypeError("project_data must be an object.")
+    extension_urls = project_data.get("extensionURLs") or {}
+    if not isinstance(extension_urls, dict):
+        raise ValueError("Project extensionURLs must be an object keyed by extension ID.")
+    raw_urls = list(extension_urls.values())
+    if len(raw_urls) > 100:
+        raise ValueError("A project may declare at most 100 custom extension URLs.")
+    if not raw_urls:
+        return []
+    if not enable_remote:
+        raise PermissionError(
+            "The project declares remote custom extensions. Set allow_remote_extensions=true "
+            "and configure every exact URL in the host-owned SCRATCH_MCP_TRUSTED_EXTENSION_URLS policy."
+        )
+    if _validate_extension_url is None:
+        raise PermissionError("Custom extension URL validation requires the v5 security package.")
+
+    for raw_url in raw_urls:
+        if not isinstance(raw_url, str):
+            raise PermissionError("Project custom extension URLs must be text values.")
+        try:
+            validated = _validate_extension_url(raw_url)
+        except (ValueError, TypeError) as exc:
+            raise PermissionError(f"Project contains an invalid custom extension URL: {exc}") from exc
+        if validated != raw_url or not raw_url.lower().startswith(("https://", "http://")):
+            raise PermissionError("Only exact validated HTTP(S) custom extension URLs are eligible for host trust.")
+
+    trusted_urls = _trusted_extension_urls_for_project(
+        project_data,
+        requested_urls=requested_urls,
+        enable_remote=True,
+    )
+    missing = set(raw_urls).difference(trusted_urls)
+    if missing:
+        raise PermissionError(
+            f"{len(missing)} project custom extension URL(s) are not both host-trusted and explicitly selected."
+        )
+    return trusted_urls
+
+
 def _parse_json_or_obj(value: Any, label: str = "JSON") -> Any:
     if isinstance(value, str):
         try:
@@ -3847,8 +3900,6 @@ const readline = require('readline');
 
 let vm = null;
 let loadedPath = null;
-let allowRemoteExtensions = false;
-let allowedExtensionUrls = new Set();
 
 function loadVM(engine) {
   const pkg = engine === 'penguinmod' ? 'penguinmod-vm' : 'scratch-vm';
@@ -3872,20 +3923,38 @@ function loadVM(engine) {
   }
   const VirtualMachine = require(pkg);
   const instance = new VirtualMachine();
-  // Safe extension guard: block remote extension fetches unless explicitly allowlisted
-  if (instance.extensionManager && typeof instance.extensionManager.loadExtensionURL === 'function') {
-    const origLoad = instance.extensionManager.loadExtensionURL.bind(instance.extensionManager);
-    instance.extensionManager.loadExtensionURL = async (url) => {
-      if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
-        throw new Error(
-          'Remote custom extensions are disabled in the persistent Node VM because it has no connection-pinned fetch transport. ' +
-          'Use vm_screenshot for host-trusted extensions with DNS-pinned browser requests.'
-        );
-      }
-      return origLoad(url);
-    };
-  }
+  installNodeExtensionLoadPolicy(instance);
   return instance;
+}
+
+
+function installNodeExtensionLoadPolicy(instance) {
+  const manager = instance && instance.extensionManager;
+  if (
+    !manager ||
+    typeof manager.loadExtensionIdSync !== 'function' ||
+    typeof manager.isExtensionLoaded !== 'function'
+  ) {
+    throw new Error(
+      'This Node VM build has no supported built-in extension loader; custom extension loading fails closed.'
+    );
+  }
+  const loadBuiltinExtension = manager.loadExtensionIdSync.bind(manager);
+  const isExtensionLoaded = manager.isExtensionLoaded.bind(manager);
+  manager.loadExtensionURL = async (identifier) => {
+    if (typeof identifier !== 'string' || !/^[A-Za-z][A-Za-z0-9]*$/.test(identifier)) {
+      throw new Error(
+        'Custom extension URLs and non-builtin extension paths are disabled in the persistent Node VM until a connection-pinned worker-script bridge is available.'
+      );
+    }
+    if (isExtensionLoaded(identifier)) return;
+    loadBuiltinExtension(identifier);
+    if (!isExtensionLoaded(identifier)) {
+      throw new Error(
+        'Extension "' + identifier + '" is not a bundled built-in extension; custom extension loading remains disabled until the connection-pinned worker-script bridge is available.'
+      );
+    }
+  };
 }
 
 function snapshot(what) {
@@ -4155,8 +4224,6 @@ async function handle(method, params = {}) {
     case 'ping':
       return { ok: true, node: process.version };
     case 'load': {
-      allowRemoteExtensions = Boolean(params.allowRemoteExtensions);
-      allowedExtensionUrls = new Set(params.allowedExtensionUrls || []);
       vm = loadVM(params.engine || 'turbowarp');
       const buf = fs.readFileSync(params.path);
       await vm.loadProject(buf);
@@ -10928,16 +10995,21 @@ def build_server(transport: str = "stdio") -> Any:
             _set_active_vm_engine(use_engine)
             project_path = ensure_file_path(path)
             project_data, _, _ = _load_project_json_cached(str(project_path))
-            trusted_urls = _trusted_extension_urls_for_project(
+            trusted_urls = _node_vm_extension_load_plan(
                 project_data,
                 requested_urls=allowed_extension_urls,
                 enable_remote=allow_remote_extensions,
             )
+            if trusted_urls:
+                raise RuntimeError(
+                    "Persistent Node VM remote extension loading remains disabled: "
+                    "host trust was verified, but a connection-pinned worker-script bridge "
+                    "is required before any remote extension code can execute. "
+                    "No project load was sent to the Node sidecar."
+                )
             return NODE_SIDECAR.call("load", {
                 "path": str(project_path),
                 "engine": use_engine,
-                "allowRemoteExtensions": False,
-                "allowedExtensionUrls": trusted_urls,
             })
 
     @mcp.tool()

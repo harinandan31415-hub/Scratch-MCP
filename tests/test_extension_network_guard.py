@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -37,9 +38,88 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("request.method() !== 'GET'", source)
         self.assertIn("return route.abort()", source)
 
-    def test_persistent_node_vm_refuses_unpinned_remote_extensions(self) -> None:
+    def test_persistent_node_vm_allows_only_verified_builtin_extension_ids(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
-        self.assertIn("no connection-pinned fetch transport", source)
+        self.assertIn("function installNodeExtensionLoadPolicy(instance)", source)
+        self.assertIn("manager.loadExtensionIdSync.bind(manager)", source)
+        self.assertIn("manager.isExtensionLoaded.bind(manager)", source)
+        self.assertIn("manager.loadExtensionURL = async (identifier)", source)
+        self.assertIn("!/^[A-Za-z][A-Za-z0-9]*$/.test(identifier)", source)
+        guard = source[source.index("function installNodeExtensionLoadPolicy(instance)"):]
+        self.assertNotIn("origLoad", guard)
+        self.assertNotIn("return origLoad", guard)
+        self.assertIn("connection-pinned worker-script bridge", guard)
+
+    def test_node_vm_extension_plan_has_no_effect_without_custom_urls(self) -> None:
+        self.assertEqual(LEGACY._node_vm_extension_load_plan({"extensionURLs": {}}), [])
+        self.assertEqual(LEGACY._node_vm_extension_load_plan({"extensionURLs": None}), [])
+
+    def test_node_vm_extension_plan_requires_explicit_remote_intent(self) -> None:
+        project = {"extensionURLs": {"custom": "https://extensions.example.org/ext.js"}}
+        with self.assertRaisesRegex(PermissionError, "allow_remote_extensions=true"):
+            LEGACY._node_vm_extension_load_plan(project)
+
+    def test_node_vm_extension_plan_requires_all_urls_to_be_host_trusted(self) -> None:
+        project = {
+            "extensionURLs": {
+                "trusted": "https://extensions.example.org/ext.js",
+                "untrusted": "https://untrusted.example.net/ext.js",
+            }
+        }
+        with patch.object(
+            LEGACY, "_validate_extension_url", side_effect=lambda value: value
+        ), patch.object(
+            LEGACY, "_configured_trusted_extension_urls",
+            return_value=frozenset({"https://extensions.example.org/ext.js"}),
+        ):
+            with self.assertRaisesRegex(PermissionError, "not both host-trusted"):
+                LEGACY._node_vm_extension_load_plan(project, enable_remote=True)
+
+    def test_node_vm_extension_plan_intersects_host_trust_with_requested_urls(self) -> None:
+        first = "https://extensions.example.org/one.js"
+        second = "https://extensions.example.org/two.js"
+        project = {"extensionURLs": {"one": first, "two": second}}
+        with patch.object(
+            LEGACY, "_validate_extension_url", side_effect=lambda value: value
+        ), patch.object(
+            LEGACY, "_configured_trusted_extension_urls",
+            return_value=frozenset({first, second}),
+        ), patch.object(
+            LEGACY, "_require_trusted_extension_url", side_effect=lambda value: value
+        ):
+            with self.assertRaisesRegex(PermissionError, "not both host-trusted"):
+                LEGACY._node_vm_extension_load_plan(
+                    project, requested_urls=[first], enable_remote=True
+                )
+
+    def test_node_vm_extension_plan_returns_exact_host_trusted_urls(self) -> None:
+        url = "https://extensions.example.org/ext.js"
+        project = {"extensionURLs": {"custom": url}}
+        with patch.object(
+            LEGACY, "_validate_extension_url", side_effect=lambda value: value
+        ), patch.object(
+            LEGACY, "_configured_trusted_extension_urls", return_value=frozenset({url})
+        ):
+            self.assertEqual(
+                LEGACY._node_vm_extension_load_plan(project, enable_remote=True),
+                [url],
+            )
+
+    def test_node_vm_extension_plan_rejects_non_http_urls(self) -> None:
+        project = {"extensionURLs": {"custom": "data:text/javascript,alert(1)"}}
+        with patch.object(
+            LEGACY, "_validate_extension_url", side_effect=lambda value: value
+        ):
+            with self.assertRaisesRegex(PermissionError, "HTTP"):
+                LEGACY._node_vm_extension_load_plan(project, enable_remote=True)
+
+    def test_node_vm_extension_plan_rejects_malformed_url_mapping(self) -> None:
+        with self.assertRaisesRegex(ValueError, "must be an object"):
+            LEGACY._node_vm_extension_load_plan({"extensionURLs": ["https://example.org/ext.js"]})
+        with self.assertRaisesRegex(PermissionError, "must be text"):
+            LEGACY._node_vm_extension_load_plan(
+                {"extensionURLs": {"custom": 42}}, enable_remote=True
+            )
 
     def test_screenshot_disables_non_http_network_transports(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
