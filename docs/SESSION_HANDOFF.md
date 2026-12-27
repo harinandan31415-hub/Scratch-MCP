@@ -1,6 +1,6 @@
 # Session Handoff
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ## Product objective
 
@@ -8,11 +8,15 @@ Enable AI to perform the full range of meaningful operations available in the Sc
 
 The modular Python package is canonical. The historic single-file implementation is a compatibility reference during migration; single-file generation is optional, not a product constraint.
 
-## Current checkpoint — December 26, 2026
+## Current checkpoint — December 27, 2026
 
-The latest known branch head is `7cc9482`. The Windows AppContainer lifecycle backend is implemented and includes a private read-only npm runtime copy, a writable package-only staging tree, no declared AppContainer capabilities, a cleared host environment, Job Object process-tree control, and thread/process serialization around temporary ACL changes. Its native integration test and the pinned real dependency setup are still running in CI; only the v4 compatibility job and Windows native filesystem test job had passed at the last check. Do not merge PR #2 or mark it ready.
+The current code head on `v5-next` is `292ce0644319fa630ba2b1b4a37a307c86f412b8df3aa9c5955925cf3b519b68`. Draft PR [#2](https://github.com/harinandan31415-hub/Scratch-MCP/pull/2) remains open against `v5-foundation`; keep it in draft and do not merge or mark it ready. `main` remains the untouched v4.0.0 baseline.
 
-The persistent Node VM continues to reject remote HTTP(S) custom extensions. Do not remove that guard until both Scratch VM and PenguinMod worker-script loading use an audited connection-pinned transport with redirect denial, DNS answer validation, pinned dialing, TLS hostname verification, bounded responses, and protocol tests.
+The most recent fully completed validation baseline is commit `800d96f`: push run [51944456826](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51944456826) and PR-synchronize run [51944462482](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/51944462482) both passed all three workflow jobs. This includes the Linux unit/legacy/bundle gates, the native Windows filesystem and AppContainer integration suites, and the pinned Scratch VM, PenguinMod VM, TurboWarp Packager, scaffolding, LinkeDOM, and Playwright dependency smoke test under the Linux lifecycle sandbox.
+
+The current follow-up adds authenticated, live MCP protocol checks to `tests/test_mcp_runtime_integration.py`: the SDK client's actual `tools/list` and `resources/list` responses are compared with the frozen v4 baseline. Tool names, descriptions, property names, required fields, resource URIs, resource names, and descriptions are checked. SDK v2 exposes tool schemas as `input_schema`; its live nested docstrings preserve indentation, so the comparison uses `inspect.cleandoc` while still requiring exact wording. The current CI runs are push [52054381356](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52054381356) and PR-synchronize [52054384590](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52054384590). At the time of this handoff, they are still running; do not claim the new live protocol regression passes until both relevant jobs complete successfully.
+
+Remote HTTP(S) custom extension loads in the persistent Node VM remain deliberately disabled until an audited connection-pinned transport exists. Screenshot worker behavior still needs validation in matching Scratch/TurboWarp/PenguinMod runtimes. Continue with small test-backed changes; do not weaken path isolation, host-owned extension trust, runtime ownership, or the frozen v4 contract.
 
 ## Branch and repository state
 
