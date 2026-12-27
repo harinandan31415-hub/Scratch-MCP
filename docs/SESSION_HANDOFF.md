@@ -10,21 +10,26 @@ The modular Python package is canonical. The historic single-file implementation
 
 ## Current checkpoint — December 27, 2026
 
-Live GitHub verification confirms that `v5-next` contains tested implementation commit [`014e498`](https://github.com/harinandan31415-hub/Scratch-MCP/commit/014e4980b55ea8a084520751f106a3f3a5ed3603acb61504f158e62fb91cc4c0) followed by documentation-only updates. Draft PR [#2](https://github.com/harinandan31415-hub/Scratch-MCP/pull/2) remains open, unmerged, and targeted at `v5-foundation`. The original `main` branch remains untouched.
+The starting live head for this work was 37dae4b2daba3d77a6b6275179426a6199877932273c48fa7bae68999cbd675f, with PR #2 open, draft, unmerged, and based on v5-foundation. The pre-bridge parent push run 52057996351 and PR run 52058000728 had all required jobs green, including 195 Ubuntu tests, Windows filesystem/AppContainer security, and pinned dependency installation/import. The main branch remained untouched.
 
-Commit `014e498` adds `test_project_edit_commit_keeps_transaction_open_when_regression_tests_fail` to `tests/test_path_integration.py`. It stages a valid `CommitCandidate` sprite, injects a failed `_impl_vm_run_test` result, and verifies that the runner receives the staged path, supplied tests, and `engine="builtin"`. It asserts the original project bytes, staged archive bytes, applied history, and same registered session remain unchanged. It retries with a passing result and verifies the result is returned, the sprite is saved, and the transaction is removed. Cleanup is protected by `finally`.
+This checkpoint adds a persistent Scratch VM 5.0.300 worker bridge. The exact current branch head must be read from GitHub before any further edit; do not treat the parent-head runs above as validation of the new bridge code. The implementation commit triggers fresh push and PR CI.
 
 ### Current-head validation
 
-- Push workflow [52056209398](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52056209398) was triggered by implementation commit `014e498`. Its Ubuntu compatibility job passed all 188 tests, including the new regression, and passed compile, frozen v4 contract/CLI, legacy self-test, deterministic bundle, and generated-bundle self-test gates. Its Windows native filesystem suite passed 22 tests. At the latest poll, the Windows AppContainer process-confinement step and pinned Scratch/PenguinMod/TurboWarp/Playwright dependency smoke test were still in progress; do not claim either gate has passed until completion.
-- PR workflow [52056212686](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52056212686) also passed the 188-test Ubuntu job, including the regression. Its slower Windows and pinned-dependency jobs were canceled when later documentation-only PR commits superseded that attempt (`cancel-in-progress: true`). A replacement PR run was observed, but the stable implementation-push run above is the primary current-code execution evidence.
-- Earlier `203b22c` workflow attempts were canceled after the next branch commit superseded them. Their Windows native filesystem tests passed 22 cases, but AppContainer and pinned dependency steps were canceled before completion. These canceled steps are incomplete evidence, not functional failures or successful gates.
+- Parent-head runs 52057996351 and 52058000728 passed before the worker-bridge changes. Those results validate the parent only.
+- The updated dependency smoke test now inspects the actual installed Scratch VM Node entry and adjacent extension-worker.js artifact, checks the pinned dispatch/import markers, then runs a real sidecar .sb3 load probe against a test-owned loopback server. The probe verifies GET, numeric-IP pinning, original Host header, extension registration, and absence of Node globals in the custom extension context. Fresh GitHub Actions results are required.
+- Playwright's browser binary download remains intentionally skipped. Dependency installation/import success does not prove browser launch or screenshot conformance.
+- No local test execution was possible because no repository checkout is mounted in this environment; GitHub Actions is the authoritative test runner.
 
-Remote HTTP(S) custom-extension loads in the persistent Node VM remain deliberately disabled until an audited connection-pinned transport exists. Screenshot worker behavior still needs validation in matching Scratch/TurboWarp/PenguinMod runtimes: classic `importScripts` paths are rebased, `self.location.href` remains the Blob bootstrap URL, and SharedWorker is blocked. Keep the frozen v4 contract and all security boundaries intact.
+Remote Scratch custom extension execution is no longer unconditionally blocked. Python still requires explicit allow_remote_extensions=true, exact host trust, exact requested URL selection, and connection-time resolution of every hostname to public numeric IP pins before sending a project to the sidecar. The Node adapter accepts only Scratch's exact ./extension-worker.js path and the installed, verified scratch-vm Node worker bundle. It uses a dedicated worker_threads adapter and a separate pinned HTTP(S) script transport; it does not reuse the screenshot browser route. Redirects, non-200 responses, non-GET requests, unlisted URLs, invalid numeric pins, unsupported response encodings/types, and oversized scripts fail closed.
+
+Custom extension JavaScript runs in a node:vm context with no process, require, fetch, DOM, or general worker/network APIs. It receives only the Scratch extension enums/registration surface, stub console, and timer wrappers. This is not an OS process sandbox and must not be described as one. Current deliberate limits: extension-owned API/network requests and relative importScripts are unsupported. Keep host trust and explicit intent mandatory.
+
+PenguinMod custom remote extensions remain disabled: its URL rewriting, hash checks, and worker/iframe/unsandboxed execution paths have not been bridged. Never route PenguinMod through the Scratch adapter, and never enable its unsandboxed runner. Screenshot worker behavior remains a separate conformance concern; its Blob bootstrap, relative paths, self.location.href, and SharedWorker limits have not changed.
 
 ## Branch and repository state
 
-- Work exclusively on `v5-next`; the tested implementation commit is `014e498`, with documentation-only updates on top of it.
+- Work exclusively on v5-next; read the exact live head before editing. The worker-bridge implementation follows parent head 37dae4b.
 - PR #2 remains open and draft, with base `v5-foundation`. Keep it in draft; do not merge or mark ready.
 - `main` remains the original v4.0.0 baseline and must not be modified.
 - Frozen v4 compatibility remains 59 tools and 7 resources. Exact tool/resource contract checks are part of the Ubuntu workflow.
@@ -68,18 +73,20 @@ Remote HTTP(S) custom-extension loads in the persistent Node VM remain deliberat
 
 ## Remaining engineering concerns
 
-1. Complete current-head push CI for implementation commit 014e498. The 188-test Ubuntu job and 22 native Windows filesystem tests passed; the AppContainer child-process confinement test and pinned Scratch VM, TurboWarp Packager, PenguinMod, and optional Playwright install/import smoke test are still in progress at the latest check.
-2. If remote support is required in the persistent Node VM, add a connection-pinned worker-script loading bridge before re-enabling remote custom extensions; the current path fails closed.
-3. Validate screenshot worker semantics against real Scratch/TurboWarp/PenguinMod projects. Classic `importScripts` relative URLs are rebased to the original worker script URL, but `self.location.href` remains the Blob bootstrap URL and SharedWorker is blocked.
-4. Real Scratch/TurboWarp/PenguinMod runtime conformance is not established by built-in self-tests or package import smoke tests.
+1. Obtain fresh current-head CI for the worker bridge. The parent head was green, but the new code must pass the complete Ubuntu, Windows/AppContainer, and pinned dependency/smoke gates.
+2. Expand adversarial integration tests for redirects, malformed response headers, oversized bodies, invalid or stale pins, and TLS hostname verification; keep the screenshot transport independently tested.
+3. Validate compatibility with representative trusted Scratch extension scripts. Add capabilities only when they can remain pinned and tested; extension-owned network requests and relative imports are currently blocked.
+4. node:vm provides a restricted execution context, not OS isolation. If the threat model requires robust containment of actively malicious extension code or resistance to V8 escape vulnerabilities, a separately confined process boundary is still required before claiming that level of security.
+5. PenguinMod remote custom extensions remain disabled pending a separate, source-verified worker/dispatch bridge.
+6. Real Scratch/TurboWarp/PenguinMod editor and screenshot conformance remains distinct from Node package installation/import smoke tests.
 
 ## Next task order
 
-1. Finish current-head Windows AppContainer and pinned runtime dependency CI gates; fix only demonstrated failures without weakening security boundaries or the frozen v4 contract.
-2. Implement the connection-pinned persistent Node VM extension transport only if remote custom-extension loading is required.
-3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes.
-4. Continue adversarial/interruption/rollback/cross-client coverage and modular persistence/editing extraction behind compatibility adapters and parity tests.
-5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
+1. Inspect the actual v5-next SHA and fresh push/PR workflow results. Fix demonstrated failures without weakening trust, path, network, or v4 compatibility boundaries.
+2. Complete adversarial tests for the persistent Scratch worker transport and verify the real installed extension-worker.js dispatch contract.
+3. Validate representative trusted Scratch extensions and clearly document unsupported network/relative-import capabilities.
+4. Keep PenguinMod remote extensions blocked until its own worker bridge is implemented and tested.
+5. Continue screenshot conformance, runtime parity evidence, and modular package migration.
 
 ## Working rules
 

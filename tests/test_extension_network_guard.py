@@ -38,17 +38,87 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("request.method() !== 'GET'", source)
         self.assertIn("return route.abort()", source)
 
-    def test_persistent_node_vm_allows_only_verified_builtin_extension_ids(self) -> None:
+    def test_persistent_node_vm_allows_only_builtins_and_exact_pinned_scratch_urls(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
-        self.assertIn("function installNodeExtensionLoadPolicy(instance)", source)
+        self.assertIn("function installNodeExtensionLoadPolicy(instance, engine, workerPolicy)", source)
         self.assertIn("manager.loadExtensionIdSync.bind(manager)", source)
         self.assertIn("manager.isExtensionLoaded.bind(manager)", source)
         self.assertIn("manager.loadExtensionURL = async (identifier)", source)
-        self.assertIn("!/^[A-Za-z][A-Za-z0-9]*$/.test(identifier)", source)
-        guard = source[source.index("function installNodeExtensionLoadPolicy(instance)"):]
-        self.assertNotIn("origLoad", guard)
-        self.assertNotIn("return origLoad", guard)
-        self.assertIn("connection-pinned worker-script bridge", guard)
+        self.assertIn("workerPolicy.allowedUrls.has(parsed.href)", source)
+        self.assertIn("engine !== 'turbowarp'", source)
+        guard_start = source.index("function installNodeExtensionLoadPolicy(instance, engine, workerPolicy)")
+        guard_end = source.index("function snapshot(what)", guard_start)
+        guard = source[guard_start:guard_end]
+        self.assertIn("return loadExtensionURL(identifier)", guard)
+        self.assertIn("bundled built-in extension", guard)
+        self.assertNotIn("connection-pinned worker-script bridge is required", guard)
+
+    def test_scratch_vm_bridge_uses_only_the_pinned_node_worker_bundle(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        bridge_start = source.index("function installScratchVmExtensionWorkerBridge")
+        bridge_end = source.index("function loadVM(engine", bridge_start)
+        bridge = source[bridge_start:bridge_end]
+        self.assertIn("workerScript !== './extension-worker.js'", bridge)
+        self.assertIn("resolveScratchVmExtensionWorkerBundle()", bridge)
+        self.assertIn("new NodeWorker(", bridge)
+        self.assertIn("resourceLimits:", bridge)
+        self.assertIn("allowedExtensionUrls", bridge)
+
+        resolver_start = source.index("function resolveScratchVmExtensionWorkerBundle")
+        resolver_end = source.index("function fetchPinnedScratchExtensionScript", resolver_start)
+        resolver = source[resolver_start:resolver_end]
+        self.assertIn("require.resolve('scratch-vm')", resolver)
+        self.assertIn("extension-worker.js", resolver)
+        self.assertIn("allocateWorker", resolver)
+        self.assertIn("onWorkerInit", resolver)
+        self.assertIn("importScripts", resolver)
+
+    def test_persistent_scratch_transport_is_get_only_pinned_and_rejects_redirects(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        start = source.index("function fetchPinnedScratchExtensionScript")
+        end = source.index("function scratchVmExtensionWorkerMain", start)
+        transport = source[start:end]
+        for expected in (
+            "hostname: pinnedAddress",
+            "Host: parsed.host",
+            "method: 'GET'",
+            "tls.checkServerIdentity(originalHostname, certificate)",
+            "statusCode >= 300 && statusCode < 400",
+            "statusCode !== 200",
+            "content-encoding",
+            "SCRATCH_VM_EXTENSION_SCRIPT_LIMIT",
+            "request.on('timeout'",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, transport)
+
+    def test_custom_extension_code_runs_without_node_capabilities(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        start = source.index("function scratchVmExtensionWorkerMain")
+        end = source.index("function installScratchVmExtensionWorkerBridge", start)
+        worker = source[start:end]
+        self.assertIn("vm.createContext(Object.create(null)", worker)
+        self.assertIn("codeGeneration: {strings: false, wasm: false}", worker)
+        self.assertIn("globalThis.__scratchMcpRegisterNative", worker)
+        self.assertIn("delete sandboxContext.__scratchMcpRegisterNative", worker)
+        setup = worker.split("const setupSource = [", 1)[1].split("].join('\\\\n');", 1)[0]
+        self.assertNotIn("process", setup)
+        self.assertNotIn("require", setup)
+        self.assertNotIn("fetch", setup)
+        self.assertIn("scratch.extensions", setup)
+        self.assertIn("setTimeout", setup)
+
+    def test_penguinmod_custom_extensions_remain_disabled_in_node_vm(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        load_start = source.index("function loadVM(engine, extensionPolicy")
+        load_end = source.index("function installNodeExtensionLoadPolicy", load_start)
+        load_code = source[load_start:load_end]
+        self.assertIn("engine === 'penguinmod' && requestedUrls.length", load_code)
+        self.assertIn("separate bridge", load_code)
+        python_source = SOURCE.read_text(encoding="utf-8")
+        vm_load = python_source[python_source.index("    def vm_load("):]
+        self.assertIn('if trusted_urls and use_engine == "penguinmod":', vm_load)
+        self.assertIn("_resolve_extension_host_addresses(trusted_urls)", vm_load)
 
     def test_node_vm_extension_plan_has_no_effect_without_custom_urls(self) -> None:
         self.assertEqual(LEGACY._node_vm_extension_load_plan({"extensionURLs": {}}), [])

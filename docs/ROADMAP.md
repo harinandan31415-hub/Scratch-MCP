@@ -21,7 +21,7 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Stage 1 — Correctness, data integrity, and security
 
-**In progress — the commit-refusal transaction regression and full Ubuntu suite pass on code commit 014e498 (188 tests); native Windows filesystem tests pass, while the Windows AppContainer confinement and pinned Scratch/PenguinMod/TurboWarp/Playwright smoke-test jobs remain in progress on the current push workflow.**
+**In progress — the parent checkpoint 37dae4b passed its full three-job CI (195 Ubuntu tests, Windows filesystem/AppContainer security, and pinned runtime dependency installation/import). A new connection-pinned Scratch VM worker bridge and real sidecar load probe are now added on top; fresh current-head CI is required before treating this checkpoint as validated.**
 
 - [x] Fix project_edit staging under strict workspace mode; stage beside the authorized source and clean failed initialization.
 - [x] Ensure transaction initialization failure cannot leave registered sessions or temporary files behind.
@@ -97,6 +97,11 @@ The modular Python package is the source of truth. A single-file build is option
 ## Stage 5 — Runtime, debugging, and behavioral verification
 
 - Make Scratch, TurboWarp, and PenguinMod runtime adapters explicit and independently testable.
+
+- Add a persistent Node VM extension-worker adapter for the pinned Scratch VM 5.0.300 build. The adapter verifies the installed adjacent dist/node/extension-worker.js bundle and its dispatch markers, accepts only ./extension-worker.js, and implements its worker handshake through worker_threads.
+- Fetch only exact, host-approved HTTP(S) extension script URLs through connection-time numeric IP pins. Preserve the URL Host header and TLS hostname verification; reject redirects, non-200 responses, unsupported content encodings/types, unlisted URLs, invalid pins, and oversized scripts. The extension-script transport is separate from the screenshot browser transport.
+- Run extension JavaScript in a restricted node:vm context exposing only the Scratch extension registration enums/API and timers. Do not expose Node process, require, fetch, or other ambient network APIs. This is not an OS process sandbox; the bridge does not claim protection against V8/Node sandbox escapes. Relative importScripts and extension-owned API/network requests remain unsupported unless separately designed and tested.
+- Keep PenguinMod custom remote extensions disabled. Its URL rewriting, content hashing, worker/iframe/unsandboxed selection, and dispatch lifecycle require an independent engine-specific bridge.
 - Replace process-global runtime state with client/project-scoped sessions. **Implemented on v5-next:** owner/project registry, per-session built-in VM and Node sidecar, context-local compatibility proxies, active-project routing, bounded lifecycle, and cleanup. Authenticated Streamable HTTP/ASGI integration covers owner/project switching, reconnect, disposal, and overlapping VM calls across two verified clients. Real-network deployment and matching real-runtime conformance remain.
 - Expand deterministic input simulation, stepping, state snapshots, breakpoints, watches, profiling, and screenshots where each engine supports them.
 - Build a real-runtime conformance suite for representative projects.
@@ -129,10 +134,10 @@ The modular Python package is the source of truth. A single-file build is option
 
 ## Immediate task order
 
-1. Complete current-head CI for code commit 014e498. Push run 52056209398 has passed the Ubuntu compatibility job and the 22 native Windows filesystem tests; the Windows AppContainer confinement and pinned dependency smoke-test steps remain in progress. The older 203b22c and initial 014e498 PR attempts were superseded by later branch updates and canceled; canceled steps are incomplete evidence, not passes or product failures.
-2. If remote custom extension support is required in the persistent Node VM, implement a connection-pinned worker-script loading bridge before re-enabling it. Scratch VM and PenguinMod use different extension-worker pipelines; the persistent loader currently fails closed.
-3. Validate screenshot worker semantics against matching Scratch/TurboWarp/PenguinMod runtimes. Classic importScripts paths are rebased, but self.location.href remains the Blob bootstrap URL and SharedWorker is blocked.
-4. Add remaining adversarial/interruption/rollback coverage, then continue modular persistence/editing extraction behind compatibility adapters and parity tests.
-5. Build the versioned Scratch/TurboWarp/PenguinMod capability registry and obtain real-runtime conformance evidence.
+1. Validate the new connection-pinned Scratch VM worker bridge on the current v5-next head. Required evidence: Ubuntu regression/source-contract tests, Windows security jobs, installed-package verification of the real Node worker bundle, and the end-to-end sidecar .sb3 load probe. Do not count the parent head's green CI as validation of this new code.
+2. Expand adversarial transport coverage for redirects, invalid pins, malformed/oversized responses, unsupported worker paths, and HTTP/TLS hostname behavior. Keep host trust and explicit URL selection as separate requirements.
+3. Check compatibility against representative trusted Scratch extensions. Document the current intentional limits: no extension-owned network APIs, no relative importScripts, and no claim of OS-level isolation for the Node VM context.
+4. Implement a separate, independently reviewed PenguinMod worker bridge before considering any remote PenguinMod custom extension support. Keep that path fail-closed.
+5. Continue screenshot worker conformance and adversarial/interruption/rollback coverage, then proceed with modular persistence/editing extraction and the capability registry.
 
 Every task should be a small reviewed change with tests. Do not begin a broad rewrite or add low-value tools while these foundational guarantees are missing.

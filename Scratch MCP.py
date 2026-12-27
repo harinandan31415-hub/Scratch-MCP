@@ -3901,8 +3901,549 @@ const readline = require('readline');
 let vm = null;
 let loadedPath = null;
 
-function loadVM(engine) {
+
+const SCRATCH_VM_EXTENSION_SCRIPT_LIMIT = 4 * 1024 * 1024;
+const SCRATCH_VM_EXTENSION_TOTAL_LIMIT = 20 * 1024 * 1024;
+const SCRATCH_VM_EXTENSION_WORKER_LIMIT = 32;
+const SCRATCH_VM_EXTENSION_FETCH_TIMEOUT_MS = 15000;
+const SCRATCH_VM_EXTENSION_SCRIPT_TIMEOUT_MS = 10000;
+
+let activeScratchVmWorkerPolicy = null;
+let scratchVmExtensionWorkerClass = null;
+let scratchVmExtensionWorkerCount = 0;
+let scratchVmExtensionWorkerBundlePath = null;
+
+function createScratchVmExtensionPolicy(extensionPolicy = {}) {
+  const rawUrls = extensionPolicy.allowedExtensionUrls || [];
+  const rawHosts = extensionPolicy.allowedExtensionHosts || {};
+  if (!Array.isArray(rawUrls) || rawUrls.length > 100) {
+    throw new Error('A bounded host-approved Scratch extension URL list is required.');
+  }
+  if (!rawHosts || typeof rawHosts !== 'object' || Array.isArray(rawHosts)) {
+    throw new Error('Pinned Scratch extension host addresses must be an object.');
+  }
+
+  const net = require('node:net');
+  const allowedUrls = new Set();
+  const pinnedHosts = Object.create(null);
+  for (const rawUrl of rawUrls) {
+    if (typeof rawUrl !== 'string' || rawUrl.length > 8192) {
+      throw new Error('Invalid host-approved Scratch extension URL.');
+    }
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch (_) {
+      throw new Error('Invalid host-approved Scratch extension URL.');
+    }
+    if (
+      !['https:', 'http:'].includes(parsed.protocol) ||
+      !parsed.hostname || parsed.username || parsed.password
+    ) {
+      throw new Error('Only credential-free HTTP(S) Scratch extension scripts are supported.');
+    }
+    const hostKey = parsed.hostname
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.$/, '')
+      .toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(rawHosts, hostKey)) {
+      throw new Error('A Scratch extension host has no connection-time pinned address.');
+    }
+    const pinnedAddress = rawHosts[hostKey];
+    if (typeof pinnedAddress !== 'string' || net.isIP(pinnedAddress) === 0) {
+      throw new Error('A Scratch extension host has an invalid pinned numeric IP address.');
+    }
+    pinnedHosts[hostKey] = pinnedAddress;
+    allowedUrls.add(parsed.href);
+  }
+  return {allowedUrls, pinnedHosts};
+}
+
+function resolveScratchVmExtensionWorkerBundle() {
+  if (scratchVmExtensionWorkerBundlePath) return scratchVmExtensionWorkerBundlePath;
+  const vmEntry = require('node:fs').realpathSync(require.resolve('scratch-vm'));
+  const vmDirectory = require('node:path').dirname(vmEntry);
+  const workerPath = require('node:path').join(vmDirectory, 'extension-worker.js');
+  const fs = require('node:fs');
+  const metadata = fs.lstatSync(workerPath);
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size <= 0 || metadata.size > 32 * 1024 * 1024) {
+    throw new Error('The pinned Scratch VM Node extension-worker.js bundle is missing or unsafe.');
+  }
+  const realWorkerPath = fs.realpathSync(workerPath);
+  if (require('node:path').dirname(realWorkerPath) !== vmDirectory) {
+    throw new Error('The Scratch VM extension worker is not adjacent to its verified Node entry.');
+  }
+  const workerSource = fs.readFileSync(realWorkerPath, 'utf8');
+  for (const requiredMarker of ['allocateWorker', 'onWorkerInit', 'importScripts']) {
+    if (!workerSource.includes(requiredMarker)) {
+      throw new Error('The installed Scratch VM extension worker does not match the pinned dispatch contract.');
+    }
+  }
+  scratchVmExtensionWorkerBundlePath = realWorkerPath;
+  return realWorkerPath;
+}
+
+function fetchPinnedScratchExtensionScript(parsed, pinnedAddress) {
+  return new Promise((resolve, reject) => {
+    const net = require('node:net');
+    const tls = require('node:tls');
+    const transport = parsed.protocol === 'https:' ? require('node:https') :
+      (parsed.protocol === 'http:' ? require('node:http') : null);
+    const originalHostname = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (
+      !transport ||
+      net.isIP(pinnedAddress) === 0 ||
+      !['https:', 'http:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password
+    ) {
+      reject(new Error('Invalid or unsupported pinned Scratch extension destination.'));
+      return;
+    }
+
+    const options = {
+      protocol: parsed.protocol,
+      hostname: pinnedAddress,
+      port: Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80)),
+      method: 'GET',
+      path: (parsed.pathname || '/') + parsed.search,
+      headers: {
+        Host: parsed.host,
+        Accept: 'application/javascript, text/javascript, application/ecmascript, text/ecmascript, text/plain;q=0.9, */*;q=0.1',
+        'Accept-Encoding': 'identity',
+        Connection: 'close'
+      },
+      timeout: SCRATCH_VM_EXTENSION_FETCH_TIMEOUT_MS
+    };
+    if (parsed.protocol === 'https:') {
+      options.rejectUnauthorized = true;
+      options.checkServerIdentity = (_hostname, certificate) =>
+        tls.checkServerIdentity(originalHostname, certificate);
+      if (net.isIP(originalHostname) === 0) options.servername = originalHostname;
+    }
+
+    let settled = false;
+    let request;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      if (request) request.destroy();
+      reject(error);
+    };
+    request = transport.request(options, (response) => {
+      const statusCode = response.statusCode || 502;
+      if (statusCode >= 300 && statusCode < 400) {
+        fail(new Error('Scratch extension redirects are blocked.'));
+        return;
+      }
+      if (statusCode !== 200) {
+        fail(new Error('Scratch extension server returned a non-success status.'));
+        return;
+      }
+      const contentEncoding = String(response.headers['content-encoding'] || 'identity').toLowerCase();
+      if (contentEncoding !== 'identity') {
+        fail(new Error('Compressed Scratch extension responses are not supported.'));
+        return;
+      }
+      const contentType = String(response.headers['content-type'] || '')
+        .split(';', 1)[0].trim().toLowerCase();
+      const javascriptTypes = new Set([
+        '', 'application/javascript', 'text/javascript', 'application/ecmascript',
+        'text/ecmascript', 'application/x-javascript', 'text/plain'
+      ]);
+      if (!javascriptTypes.has(contentType)) {
+        fail(new Error('Scratch extension response is not a supported JavaScript content type.'));
+        return;
+      }
+      const declaredLength = response.headers['content-length'];
+      if (declaredLength !== undefined) {
+        const parsedLength = Number(declaredLength);
+        if (!Number.isSafeInteger(parsedLength) || parsedLength < 0 ||
+            parsedLength > SCRATCH_VM_EXTENSION_SCRIPT_LIMIT) {
+          fail(new Error('Scratch extension response exceeds the script size limit.'));
+          return;
+        }
+      }
+
+      const chunks = [];
+      let totalBytes = 0;
+      response.on('data', (chunk) => {
+        if (settled) return;
+        totalBytes += chunk.length;
+        if (totalBytes > SCRATCH_VM_EXTENSION_SCRIPT_LIMIT) {
+          fail(new Error('Scratch extension response exceeds the script size limit.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('error', fail);
+      response.on('end', () => {
+        if (settled) return;
+        if (declaredLength !== undefined && totalBytes !== Number(declaredLength)) {
+          fail(new Error('Scratch extension response length did not match its declared size.'));
+          return;
+        }
+        settled = true;
+        resolve(Buffer.concat(chunks, totalBytes));
+      });
+    });
+    request.on('timeout', () => fail(new Error('Scratch extension request timed out.')));
+    request.on('error', fail);
+    request.end();
+  });
+}
+
+function scratchVmExtensionWorkerMain() {
+  const {parentPort, workerData} = require('node:worker_threads');
+  const vm = require('node:vm');
+  const nodeTimers = require('node:timers');
+  const activeTimers = new Map();
+  let sandboxContext = null;
+  let totalScriptBytes = 0;
+
+  function requestExtensionScript(url) {
+    const parsed = new URL(String(url));
+    if (!workerData.allowedExtensionUrls.includes(parsed.href)) {
+      throw new Error('Requested extension script is not in the host-pinned URL allowlist.');
+    }
+    const shared = new SharedArrayBuffer(8 + workerData.maxScriptBytes);
+    const control = new Int32Array(shared, 0, 2);
+    parentPort.postMessage({
+      kind: 'scratch-mcp:fetch-extension-script',
+      nonce: workerData.nonce,
+      url: parsed.href,
+      shared
+    });
+    const waitResult = Atomics.wait(control, 0, 0, workerData.fetchTimeoutMs + 5000);
+    if (waitResult === 'timed-out') {
+      throw new Error('Pinned Scratch extension script request timed out.');
+    }
+    if (Atomics.load(control, 0) !== 1) {
+      throw new Error('Pinned Scratch extension script request was rejected.');
+    }
+    const length = Atomics.load(control, 1);
+    if (length < 0 || length > workerData.maxScriptBytes) {
+      throw new Error('Pinned Scratch extension script response exceeded its size limit.');
+    }
+    totalScriptBytes += length;
+    if (totalScriptBytes > workerData.maxTotalScriptBytes) {
+      throw new Error('Scratch extension worker exceeded its cumulative script size limit.');
+    }
+    return new TextDecoder('utf-8', {fatal: true})
+      .decode(new Uint8Array(shared, 8, length));
+  }
+
+  function runExtensionScript(url) {
+    if (!sandboxContext) throw new Error('Scratch extension sandbox is not initialized.');
+    const parsed = new URL(String(url));
+    const source = requestExtensionScript(parsed.href);
+    return vm.runInContext(source, sandboxContext, {
+      filename: parsed.href,
+      timeout: workerData.scriptTimeoutMs,
+      displayErrors: true
+    });
+  }
+
+  function registerExtensionNative(extension, callback) {
+    try {
+      const register = globalThis.Scratch &&
+        globalThis.Scratch.extensions &&
+        globalThis.Scratch.extensions.register;
+      if (typeof register !== 'function') {
+        callback('Scratch extension registration API is unavailable.');
+        return;
+      }
+      Promise.resolve(register(extension)).then(
+        () => callback(null),
+        error => callback(String(error && error.message || error))
+      );
+    } catch (error) {
+      callback(String(error && error.message || error));
+    }
+  }
+
+  function scheduleTimerNative(id, delay, repeat) {
+    const numericDelay = Number(delay);
+    const boundedDelay = Number.isFinite(numericDelay)
+      ? Math.max(0, Math.min(2147483647, numericDelay))
+      : 0;
+    const invoke = () => {
+      try {
+        vm.runInContext('__scratchMcpRunTimer(' + Number(id) + ')', sandboxContext, {
+          timeout: workerData.scriptTimeoutMs,
+          displayErrors: true
+        });
+      } catch (_) {
+        // A timer callback failure must not escape the extension worker boundary.
+      }
+      if (!repeat) activeTimers.delete(id);
+    };
+    const handle = repeat
+      ? nodeTimers.setInterval(invoke, boundedDelay)
+      : nodeTimers.setTimeout(invoke, boundedDelay);
+    activeTimers.set(id, {handle, repeat});
+  }
+
+  function cancelTimerNative(id) {
+    const entry = activeTimers.get(id);
+    if (!entry) return;
+    if (entry.repeat) nodeTimers.clearInterval(entry.handle);
+    else nodeTimers.clearTimeout(entry.handle);
+    activeTimers.delete(id);
+  }
+
+  function buildExtensionSandbox() {
+    const apiText = JSON.stringify({
+      ArgumentType: globalThis.Scratch.ArgumentType || {},
+      BlockType: globalThis.Scratch.BlockType || {},
+      TargetType: globalThis.Scratch.TargetType || {}
+    });
+    sandboxContext = vm.createContext(Object.create(null), {
+      codeGeneration: {strings: false, wasm: false}
+    });
+    const setupSource = [
+      '(function (nativeRegister, nativeImport, nativeSchedule, nativeCancel, apiText) {',
+      "  'use strict';",
+      '  const api = JSON.parse(apiText);',
+      '  const timerRegistry = new Map();',
+      '  let nextTimerId = 1;',
+      '  const scratch = Object.create(null);',
+      '  scratch.ArgumentType = Object.freeze(api.ArgumentType || Object.create(null));',
+      '  scratch.BlockType = Object.freeze(api.BlockType || Object.create(null));',
+      '  scratch.TargetType = Object.freeze(api.TargetType || Object.create(null));',
+      '  scratch.extensions = Object.freeze({',
+      '    register: function (extension) {',
+      '      return new Promise(function (resolve, reject) {',
+      '        try {',
+      '          nativeRegister(extension, function (error) {',
+      '            if (error) reject(new Error(String(error))); else resolve();',
+      '          });',
+      '        } catch (error) {',
+      '          reject(new Error(String(error && error.message || error)));',
+      '        }',
+      '      });',
+      '    }',
+      '  });',
+      "  Object.defineProperty(globalThis, 'Scratch', {value: Object.freeze(scratch), enumerable: true, configurable: false, writable: false});",
+      "  Object.defineProperty(globalThis, 'self', {value: globalThis, enumerable: true, configurable: false, writable: false});",
+      "  Object.defineProperty(globalThis, 'importScripts', {value: function (...urls) {",
+      '    for (const url of urls) {',
+      '      try { nativeImport(String(url)); }',
+      '      catch (error) { throw new Error(String(error && error.message || error)); }',
+      '    }',
+      '  }, configurable: false, writable: false});',
+      '  function makeTimer(callback, delay, args, repeat) {',
+      "    if (typeof callback !== 'function') throw new TypeError('Timer callback must be a function.');",
+      '    const id = nextTimerId++;',
+      '    timerRegistry.set(id, {callback, args, repeat});',
+      '    nativeSchedule(id, Number(delay) || 0, repeat);',
+      '    return id;',
+      '  }',
+      "  Object.defineProperty(globalThis, 'setTimeout', {value: function (callback, delay, ...args) { return makeTimer(callback, delay, args, false); }});",
+      "  Object.defineProperty(globalThis, 'setInterval', {value: function (callback, delay, ...args) { return makeTimer(callback, delay, args, true); }});",
+      "  Object.defineProperty(globalThis, 'clearTimeout', {value: function (id) { timerRegistry.delete(Number(id)); nativeCancel(Number(id)); }});",
+      "  Object.defineProperty(globalThis, 'clearInterval', {value: function (id) { timerRegistry.delete(Number(id)); nativeCancel(Number(id)); }});",
+      "  Object.defineProperty(globalThis, '__scratchMcpRunTimer', {value: function (id) {",
+      '    const timer = timerRegistry.get(Number(id));',
+      '    if (!timer) return;',
+      '    if (!timer.repeat) timerRegistry.delete(Number(id));',
+      '    timer.callback.apply(globalThis, timer.args);',
+      '  }, configurable: false, writable: false});',
+      '  globalThis.console = Object.freeze({log: function () {}, info: function () {}, warn: function () {}, error: function () {}});',
+      '})(globalThis.__scratchMcpRegisterNative, globalThis.__scratchMcpImportNative, globalThis.__scratchMcpScheduleNative, globalThis.__scratchMcpCancelNative, globalThis.__scratchMcpApiText);'
+    ].join('\n');
+    sandboxContext.__scratchMcpRegisterNative = registerExtensionNative;
+    sandboxContext.__scratchMcpImportNative = runExtensionScript;
+    sandboxContext.__scratchMcpScheduleNative = scheduleTimerNative;
+    sandboxContext.__scratchMcpCancelNative = cancelTimerNative;
+    sandboxContext.__scratchMcpApiText = apiText;
+    vm.runInContext(setupSource, sandboxContext, {
+      timeout: 1000,
+      displayErrors: true
+    });
+    delete sandboxContext.__scratchMcpRegisterNative;
+    delete sandboxContext.__scratchMcpImportNative;
+    delete sandboxContext.__scratchMcpScheduleNative;
+    delete sandboxContext.__scratchMcpCancelNative;
+    delete sandboxContext.__scratchMcpApiText;
+  }
+
+  globalThis.self = globalThis;
+  globalThis.onmessage = null;
+  globalThis.postMessage = data => parentPort.postMessage(data);
+  const messageListeners = new Set();
+  globalThis.addEventListener = (type, listener) => {
+    if (type === 'message' && typeof listener === 'function') messageListeners.add(listener);
+  };
+  globalThis.removeEventListener = (type, listener) => {
+    if (type === 'message') messageListeners.delete(listener);
+  };
+  globalThis.dispatchEvent = event => {
+    if (!event || event.type !== 'message') return false;
+    if (typeof globalThis.onmessage === 'function') globalThis.onmessage.call(globalThis, event);
+    for (const listener of messageListeners) listener.call(globalThis, event);
+    return true;
+  };
+  globalThis.importScripts = (...urls) => {
+    if (!sandboxContext) throw new Error('Scratch extension sandbox is not ready.');
+    for (const url of urls) runExtensionScript(url);
+  };
+  globalThis.location = {href: require('node:url').pathToFileURL(workerData.workerBundle).href};
+
+  parentPort.on('message', data => {
+    globalThis.dispatchEvent({
+      data,
+      type: 'message',
+      target: globalThis,
+      currentTarget: globalThis
+    });
+  });
+  parentPort.on('close', () => {
+    for (const id of activeTimers.keys()) cancelTimerNative(id);
+  });
+
+  require(workerData.workerBundle);
+  buildExtensionSandbox();
+}
+
+function installScratchVmExtensionWorkerBridge(extensionPolicy = {}) {
+  activeScratchVmWorkerPolicy = createScratchVmExtensionPolicy(extensionPolicy);
+  if (!scratchVmExtensionWorkerClass) {
+    const {Worker: NodeWorker} = require('node:worker_threads');
+    const crypto = require('node:crypto');
+    class ScratchVmExtensionWorker {
+      constructor(workerScript, options) {
+        if (workerScript !== './extension-worker.js' || options !== undefined) {
+          throw new Error('Scratch VM requested an unsupported extension worker path or option.');
+        }
+        if (!activeScratchVmWorkerPolicy) {
+          throw new Error('Scratch VM extension worker policy is unavailable.');
+        }
+        if (scratchVmExtensionWorkerCount >= SCRATCH_VM_EXTENSION_WORKER_LIMIT) {
+          throw new Error('Scratch VM extension worker limit exceeded.');
+        }
+        const workerBundle = resolveScratchVmExtensionWorkerBundle();
+        this._policy = activeScratchVmWorkerPolicy;
+        this._nonce = crypto.randomBytes(24).toString('hex');
+        this._closed = false;
+        this.onmessage = null;
+        this.onerror = null;
+        this._thread = new NodeWorker(
+          '(' + scratchVmExtensionWorkerMain.toString() + ')()',
+          {
+            eval: true,
+            workerData: {
+              workerBundle,
+              nonce: this._nonce,
+              allowedExtensionUrls: Array.from(this._policy.allowedUrls),
+              maxScriptBytes: SCRATCH_VM_EXTENSION_SCRIPT_LIMIT,
+              maxTotalScriptBytes: SCRATCH_VM_EXTENSION_TOTAL_LIMIT,
+              fetchTimeoutMs: SCRATCH_VM_EXTENSION_FETCH_TIMEOUT_MS,
+              scriptTimeoutMs: SCRATCH_VM_EXTENSION_SCRIPT_TIMEOUT_MS
+            },
+            resourceLimits: {
+              maxOldGenerationSizeMb: 96,
+              maxYoungGenerationSizeMb: 24,
+              stackSizeMb: 4
+            }
+          }
+        );
+        scratchVmExtensionWorkerCount += 1;
+        this._thread.on('message', message => {
+          if (message && message.kind === 'scratch-mcp:fetch-extension-script') {
+            if (message.nonce === this._nonce) {
+              this._handlePinnedScriptRequest(message);
+            }
+            return;
+          }
+          if (typeof this.onmessage === 'function') {
+            this.onmessage({data: message, type: 'message', target: this, currentTarget: this});
+          }
+        });
+        this._thread.on('error', error => {
+          if (typeof this.onerror === 'function') {
+            this.onerror({error, message: String(error && error.message || error), type: 'error', target: this});
+          }
+        });
+        this._thread.on('exit', () => {
+          if (!this._closed) {
+            this._closed = true;
+            scratchVmExtensionWorkerCount = Math.max(0, scratchVmExtensionWorkerCount - 1);
+          }
+        });
+      }
+
+      postMessage(message, transferList) {
+        this._thread.postMessage(message, transferList);
+      }
+
+      terminate() {
+        return this._thread.terminate();
+      }
+
+      _handlePinnedScriptRequest(message) {
+        let control = null;
+        try {
+          if (
+            !(message.shared instanceof SharedArrayBuffer) ||
+            message.shared.byteLength !== 8 + SCRATCH_VM_EXTENSION_SCRIPT_LIMIT
+          ) {
+            throw new Error('Invalid shared buffer for pinned Scratch extension loading.');
+          }
+          control = new Int32Array(message.shared, 0, 2);
+          const parsed = new URL(message.url);
+          if (!this._policy.allowedUrls.has(parsed.href)) {
+            throw new Error('Scratch VM requested a URL outside the host-pinned extension allowlist.');
+          }
+          const hostKey = parsed.hostname
+            .replace(/^\[|\]$/g, '')
+            .replace(/\.$/, '')
+            .toLowerCase();
+          if (!Object.prototype.hasOwnProperty.call(this._policy.pinnedHosts, hostKey)) {
+            throw new Error('Scratch VM requested an extension host without a pinned address.');
+          }
+          fetchPinnedScratchExtensionScript(parsed, this._policy.pinnedHosts[hostKey])
+            .then(body => {
+              new Uint8Array(message.shared, 8, body.length).set(body);
+              Atomics.store(control, 1, body.length);
+              Atomics.store(control, 0, 1);
+              Atomics.notify(control, 0);
+            })
+            .catch(() => {
+              Atomics.store(control, 1, 0);
+              Atomics.store(control, 0, -1);
+              Atomics.notify(control, 0);
+            });
+        } catch (_) {
+          if (control) {
+            Atomics.store(control, 1, 0);
+            Atomics.store(control, 0, -1);
+            Atomics.notify(control, 0);
+          }
+        }
+      }
+    }
+    scratchVmExtensionWorkerClass = ScratchVmExtensionWorker;
+  }
+  Object.defineProperty(globalThis, 'Worker', {
+    value: scratchVmExtensionWorkerClass,
+    configurable: false,
+    writable: false
+  });
+  return activeScratchVmWorkerPolicy;
+}
+
+
+function loadVM(engine, extensionPolicy = {}) {
   const pkg = engine === 'penguinmod' ? 'penguinmod-vm' : 'scratch-vm';
+  const requestedUrls = extensionPolicy.allowedExtensionUrls || [];
+  if (engine === 'penguinmod' && requestedUrls.length) {
+    throw new Error('PenguinMod Node VM custom extension loading remains disabled; its pinned worker and dispatch pipeline requires a separate bridge.');
+  }
+  let workerPolicy = null;
+  if (engine !== 'penguinmod') {
+    workerPolicy = installScratchVmExtensionWorkerBridge(extensionPolicy);
+  }
   if (engine === 'penguinmod') {
     const { DOMParser, parseHTML } = require('linkedom');
     if (typeof globalThis.DOMParser === 'undefined') {
@@ -3923,17 +4464,18 @@ function loadVM(engine) {
   }
   const VirtualMachine = require(pkg);
   const instance = new VirtualMachine();
-  installNodeExtensionLoadPolicy(instance);
+  installNodeExtensionLoadPolicy(instance, engine, workerPolicy);
   return instance;
 }
 
 
-function installNodeExtensionLoadPolicy(instance) {
+function installNodeExtensionLoadPolicy(instance, engine, workerPolicy) {
   const manager = instance && instance.extensionManager;
   if (
     !manager ||
     typeof manager.loadExtensionIdSync !== 'function' ||
-    typeof manager.isExtensionLoaded !== 'function'
+    typeof manager.isExtensionLoaded !== 'function' ||
+    typeof manager.loadExtensionURL !== 'function'
   ) {
     throw new Error(
       'This Node VM build has no supported built-in extension loader; custom extension loading fails closed.'
@@ -3941,19 +4483,41 @@ function installNodeExtensionLoadPolicy(instance) {
   }
   const loadBuiltinExtension = manager.loadExtensionIdSync.bind(manager);
   const isExtensionLoaded = manager.isExtensionLoaded.bind(manager);
+  const loadExtensionURL = manager.loadExtensionURL.bind(manager);
   manager.loadExtensionURL = async (identifier) => {
-    if (typeof identifier !== 'string' || !/^[A-Za-z][A-Za-z0-9]*$/.test(identifier)) {
+    if (typeof identifier !== 'string' || !identifier || identifier.length > 8192) {
+      throw new Error('Invalid extension identifier.');
+    }
+    if (/^[A-Za-z][A-Za-z0-9]*$/.test(identifier)) {
+      if (isExtensionLoaded(identifier)) return;
+      loadBuiltinExtension(identifier);
+      if (!isExtensionLoaded(identifier)) {
+        throw new Error(
+          'Extension "' + identifier + '" is not a bundled built-in extension.'
+        );
+      }
+      return;
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(identifier);
+    } catch (_) {
       throw new Error(
-        'Custom extension URLs and non-builtin extension paths are disabled in the persistent Node VM until a connection-pinned worker-script bridge is available.'
+        'Custom extension paths and unsupported identifiers are disabled in the persistent Node VM.'
+      );
+    }
+    if (
+      engine !== 'turbowarp' ||
+      !workerPolicy ||
+      !workerPolicy.allowedUrls.has(parsed.href)
+    ) {
+      throw new Error(
+        'Custom extension URL is not in the exact host-pinned Scratch extension script policy.'
       );
     }
     if (isExtensionLoaded(identifier)) return;
-    loadBuiltinExtension(identifier);
-    if (!isExtensionLoaded(identifier)) {
-      throw new Error(
-        'Extension "' + identifier + '" is not a bundled built-in extension; custom extension loading remains disabled until the connection-pinned worker-script bridge is available.'
-      );
-    }
+    return loadExtensionURL(identifier);
   };
 }
 
@@ -4224,7 +4788,19 @@ async function handle(method, params = {}) {
     case 'ping':
       return { ok: true, node: process.version };
     case 'load': {
-      vm = loadVM(params.engine || 'turbowarp');
+      const engine = params.engine || 'turbowarp';
+      const extensionPolicy = {
+        allowedExtensionUrls: params.allowedExtensionUrls || [],
+        allowedExtensionHosts: params.allowedExtensionHosts || {}
+      };
+      if (
+        engine === 'penguinmod' &&
+        Array.isArray(extensionPolicy.allowedExtensionUrls) &&
+        extensionPolicy.allowedExtensionUrls.length
+      ) {
+        throw new Error('PenguinMod remote custom extensions remain disabled until its distinct worker pipeline has a separately audited bridge.');
+      }
+      vm = loadVM(engine, extensionPolicy);
       const buf = fs.readFileSync(params.path);
       await vm.loadProject(buf);
       loadedPath = params.path;
@@ -11000,16 +11576,30 @@ def build_server(transport: str = "stdio") -> Any:
                 requested_urls=allowed_extension_urls,
                 enable_remote=allow_remote_extensions,
             )
-            if trusted_urls:
-                raise RuntimeError(
-                    "Persistent Node VM remote extension loading remains disabled: "
-                    "host trust was verified, but a connection-pinned worker-script bridge "
-                    "is required before any remote extension code can execute. "
-                    "No project load was sent to the Node sidecar."
+            if trusted_urls and use_engine == "penguinmod":
+                raise PermissionError(
+                    "PenguinMod Node VM remote custom extensions remain disabled: "
+                    "its URL rewriting, hash verification, and worker/iframe dispatch "
+                    "pipeline requires a separate engine-specific bridge."
                 )
+            if trusted_urls and use_engine != "turbowarp":
+                raise PermissionError(
+                    "Connection-pinned remote custom extensions are currently supported "
+                    "only by the Scratch VM-backed TurboWarp Node engine."
+                )
+            if trusted_urls and _resolve_extension_host_addresses is None:
+                raise RuntimeError(
+                    "Connection-time DNS pinning is unavailable; refusing to load remote "
+                    "custom extensions in the persistent Node VM."
+                )
+            pinned_extension_hosts = (
+                _resolve_extension_host_addresses(trusted_urls) if trusted_urls else {}
+            )
             return NODE_SIDECAR.call("load", {
                 "path": str(project_path),
                 "engine": use_engine,
+                "allowedExtensionUrls": trusted_urls,
+                "allowedExtensionHosts": pinned_extension_hosts,
             })
 
     @mcp.tool()

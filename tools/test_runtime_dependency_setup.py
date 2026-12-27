@@ -7,6 +7,8 @@ launch or editor conformance.
 """
 from __future__ import annotations
 
+import hashlib
+import http.server
 import importlib.util
 import json
 import os
@@ -14,6 +16,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +49,157 @@ def _package_path(root: Path, name: str) -> Path:
 
 def _package_json(root: Path, name: str) -> dict[str, object]:
     return json.loads(_package_path(root, name).read_text(encoding="utf-8"))
+
+
+def _run_scratch_extension_worker_bridge_probe(client, temporary_root: Path) -> dict[str, object]:
+    """Exercise the pinned Scratch worker bundle through a loopback-only CI fixture.
+
+    This deliberately bypasses the Python public-DNS resolver only inside this
+    test: the sidecar receives a literal loopback pin to a test-owned server.
+    Production vm_load never supplies private pins because urls.py rejects them.
+    """
+    extension_source = r"""
+if (typeof process !== 'undefined' || typeof require !== 'undefined' || typeof fetch !== 'undefined') {
+  throw new Error('Node or ambient network capability leaked into the extension realm');
+}
+Scratch.extensions.register({
+  getInfo() {
+    return {
+      id: 'bridgeprobe',
+      name: 'Bridge Probe',
+      blocks: [{
+        opcode: 'ping',
+        blockType: Scratch.BlockType.COMMAND,
+        text: 'bridge ping'
+      }]
+    };
+  },
+  ping() {}
+});
+""".strip().encode("utf-8")
+    requests: list[dict[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append({
+                "method": self.command,
+                "path": self.path,
+                "host": self.headers.get("Host", ""),
+            })
+            if self.path != "/extension.js":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(extension_source)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(extension_source)
+
+        def do_POST(self) -> None:
+            requests.append({
+                "method": self.command,
+                "path": self.path,
+                "host": self.headers.get("Host", ""),
+            })
+            self.send_error(405)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    try:
+        port = int(server.server_address[1])
+        extension_url = f"http://extension-fixture.example:{port}/extension.js"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" '
+            'viewBox="0 0 480 360"><rect width="480" height="360" fill="#fff"/></svg>'
+        )
+        asset_id = hashlib.md5(svg.encode("utf-8")).hexdigest()
+        project = {
+            "targets": [{
+                "isStage": True,
+                "name": "Stage",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {
+                    "bridge-probe-block": {
+                        "opcode": "bridgeprobe_ping",
+                        "next": None,
+                        "parent": None,
+                        "inputs": {},
+                        "fields": {},
+                        "shadow": False,
+                        "topLevel": True,
+                        "x": 40,
+                        "y": 40,
+                    }
+                },
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [{
+                    "name": "backdrop1",
+                    "bitmapResolution": 1,
+                    "dataFormat": "svg",
+                    "assetId": asset_id,
+                    "md5ext": asset_id + ".svg",
+                    "rotationCenterX": 240,
+                    "rotationCenterY": 180,
+                }],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 0,
+                "tempo": 60,
+                "videoTransparency": 50,
+                "videoState": "on",
+                "textToSpeechLanguage": None,
+            }],
+            "monitors": [],
+            "extensions": ["bridgeprobe"],
+            "extensionURLs": {"bridgeprobe": extension_url},
+            "meta": {
+                "semver": "3.0.0",
+                "vm": "5.0.300",
+                "agent": "scratch-mcp-worker-bridge-ci",
+            },
+        }
+        project_path = temporary_root / "scratch-worker-bridge-probe.sb3"
+        with zipfile.ZipFile(project_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("project.json", json.dumps(project))
+            archive.writestr(asset_id + ".svg", svg)
+        result = client.call("load", {
+            "path": str(project_path),
+            "engine": "turbowarp",
+            "allowedExtensionUrls": [extension_url],
+            "allowedExtensionHosts": {"extension-fixture.example": "127.0.0.1"},
+        })
+        expected_host = f"extension-fixture.example:{port}"
+        if requests != [{
+            "method": "GET",
+            "path": "/extension.js",
+            "host": expected_host,
+        }]:
+            raise RuntimeError(
+                "Pinned Scratch worker probe did not make exactly one GET with the original Host header: "
+                + repr(requests)
+            )
+        if not isinstance(result, dict):
+            raise RuntimeError("Pinned Scratch worker probe returned a non-object VM result.")
+        return {
+            "loaded": True,
+            "request_method": requests[0]["method"],
+            "request_host": requests[0]["host"],
+            "request_path": requests[0]["path"],
+            "extension_realm_node_globals_blocked": True,
+        }
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
 
 
 def main() -> int:
@@ -100,6 +255,10 @@ def main() -> int:
         resolved = str(locked_pm.get("resolved", ""))
         if penguinmod_commit not in resolved.lower():
             raise RuntimeError("Lockfile did not preserve the exact PenguinMod Git pin: " + resolved)
+
+        worker_bridge_probe = _run_scratch_extension_worker_bridge_probe(
+            client, Path(temporary)
+        )
 
         node_probe = r"""
 const assert = require('node:assert/strict');
@@ -159,6 +318,21 @@ if (typeof globalThis.location === 'undefined') {
 assert.equal(typeof location.search, 'string', 'location.search must be available');
 assert.equal(typeof window.location.href, 'string', 'window.location.href must be available');
 const ScratchVM = require('scratch-vm');
+const scratchVmEntry = fs.realpathSync(require.resolve('scratch-vm'));
+const scratchVmDirectory = path.dirname(scratchVmEntry);
+const extensionWorkerPath = path.join(scratchVmDirectory, 'extension-worker.js');
+const extensionWorkerMetadata = fs.lstatSync(extensionWorkerPath);
+assert.ok(
+  extensionWorkerMetadata.isFile() && !extensionWorkerMetadata.isSymbolicLink(),
+  'the pinned Scratch VM Node build must ship a regular adjacent extension-worker.js'
+);
+const extensionWorkerSource = fs.readFileSync(extensionWorkerPath, 'utf8');
+for (const marker of ['allocateWorker', 'onWorkerInit', 'importScripts']) {
+  assert.ok(
+    extensionWorkerSource.includes(marker),
+    'the installed Scratch VM worker bundle must expose its pinned dispatch contract: ' + marker
+  );
+}
 const PenguinModVM = require('penguinmod-vm');
 const scratchVmInstance = new ScratchVM();
 const penguinmodVmInstance = new PenguinModVM();
@@ -174,6 +348,11 @@ assert.equal(typeof playwright.chromium.launch, 'function', 'Playwright Chromium
 assert.ok(fs.statSync(scaffolding).isFile(), 'TurboWarp scaffolding bundle must exist');
 console.log(JSON.stringify({
   scratchVm: packageMetadata('scratch-vm', 'scratch-vm').version,
+  scratchVmNodeEntry: scratchVmEntry,
+  scratchVmExtensionWorker: {
+    path: extensionWorkerPath,
+    bytes: extensionWorkerMetadata.size
+  },
   penguinmodVmAlias: packageMetadata('penguinmod-vm', 'scratch-vm').version,
   packager: packageMetadata('@turbowarp/packager', '@turbowarp/packager').version,
   scaffolding: packageMetadata('@turbowarp/scaffolding/min', '@turbowarp/scaffolding').version,
@@ -204,6 +383,7 @@ console.log(JSON.stringify({
             "penguinmod_lock_resolution": resolved,
             "package_versions": {name: item.get("version") for name, item in metadata.items()},
             "node_import_probe": json.loads(probe.stdout.strip().splitlines()[-1]),
+            "scratch_vm_worker_bridge_probe": worker_bridge_probe,
             "playwright_browser_download_skipped": True,
         }, indent=2))
     return 0
