@@ -3911,6 +3911,7 @@ const SCRATCH_VM_EXTENSION_SCRIPT_TIMEOUT_MS = 10000;
 let activeScratchVmWorkerPolicy = null;
 let scratchVmExtensionWorkerClass = null;
 let scratchVmExtensionWorkerCount = 0;
+const scratchVmExtensionWorkers = new Set();
 let scratchVmExtensionWorkerBundlePath = null;
 
 function createScratchVmExtensionPolicy(extensionPolicy = {}) {
@@ -4326,6 +4327,7 @@ function installScratchVmExtensionWorkerBridge(extensionPolicy = {}) {
         this._policy = activeScratchVmWorkerPolicy;
         this._nonce = crypto.randomBytes(24).toString('hex');
         this._closed = false;
+        this._released = false;
         this.onmessage = null;
         this.onerror = null;
         this._thread = new NodeWorker(
@@ -4349,6 +4351,7 @@ function installScratchVmExtensionWorkerBridge(extensionPolicy = {}) {
           }
         );
         scratchVmExtensionWorkerCount += 1;
+        scratchVmExtensionWorkers.add(this);
         this._thread.on('message', message => {
           if (message && message.kind === 'scratch-mcp:fetch-extension-script') {
             if (message.nonce === this._nonce) {
@@ -4366,10 +4369,8 @@ function installScratchVmExtensionWorkerBridge(extensionPolicy = {}) {
           }
         });
         this._thread.on('exit', () => {
-          if (!this._closed) {
-            this._closed = true;
-            scratchVmExtensionWorkerCount = Math.max(0, scratchVmExtensionWorkerCount - 1);
-          }
+          this._closed = true;
+          this._release();
         });
       }
 
@@ -4378,7 +4379,16 @@ function installScratchVmExtensionWorkerBridge(extensionPolicy = {}) {
       }
 
       terminate() {
-        return this._thread.terminate();
+        if (this._closed) return Promise.resolve(0);
+        this._closed = true;
+        return this._thread.terminate().finally(() => this._release());
+      }
+
+      _release() {
+        if (this._released) return;
+        this._released = true;
+        scratchVmExtensionWorkers.delete(this);
+        scratchVmExtensionWorkerCount = Math.max(0, scratchVmExtensionWorkerCount - 1);
       }
 
       _handlePinnedScriptRequest(message) {
@@ -4431,6 +4441,19 @@ function installScratchVmExtensionWorkerBridge(extensionPolicy = {}) {
     writable: false
   });
   return activeScratchVmWorkerPolicy;
+}
+
+
+async function terminateScratchVmExtensionWorkers() {
+  const workers = Array.from(scratchVmExtensionWorkers);
+  const results = await Promise.allSettled(workers.map(worker => worker.terminate()));
+  const failed = results.filter(result => result.status === 'rejected');
+  if (failed.length) {
+    throw new Error('Could not terminate every previous Scratch extension worker.');
+  }
+  if (scratchVmExtensionWorkers.size !== 0 || scratchVmExtensionWorkerCount !== 0) {
+    throw new Error('Scratch extension worker cleanup did not reach a zero-worker state.');
+  }
 }
 
 
@@ -4800,8 +4823,13 @@ async function handle(method, params = {}) {
       ) {
         throw new Error('PenguinMod remote custom extensions remain disabled until its distinct worker pipeline has a separately audited bridge.');
       }
-      vm = loadVM(engine, extensionPolicy);
       const buf = fs.readFileSync(params.path);
+      if (vm) {
+        if (typeof vm.stopAll === 'function') vm.stopAll();
+        if (typeof vm.quit === 'function') vm.quit();
+      }
+      await terminateScratchVmExtensionWorkers();
+      vm = loadVM(engine, extensionPolicy);
       await vm.loadProject(buf);
       loadedPath = params.path;
       return snapshot('summary');

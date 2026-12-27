@@ -361,3 +361,12 @@ Audit central path authorization across every tool and sidecar, then replace mod
 - The first CI run for bridge commit fe93804 compiled the server, built the portable bundle, captured the frozen compatibility contracts, and ran 199 Ubuntu tests. 198 tests passed; one new source-contract test failed because its string extraction continued past the sandbox setup array and accidentally included the trusted worker bootstrap's host-side require call.
 - Narrowed the test extraction to stop at the setup array's .join boundary. The assertion now examines only the code injected into the custom extension context, while the end-to-end extension fixture independently checks that process, require, and fetch are absent at runtime.
 - This is a test-only correction; it does not change runtime behavior or the frozen 59-tool / 7-resource contract. Fresh push and PR CI must validate the follow-up commit.
+
+
+## 2026-12-27 — Retire Scratch extension workers on VM reload
+
+- Added an explicit registry of Scratch VM worker-thread adapters, idempotent release accounting, and deterministic termination of all tracked workers before a loaded Node VM is replaced.
+- The sidecar now stops the previous VM, clears its runtime stepping handle, terminates all custom extension worker threads, and only then constructs the replacement VM. Cleanup failure aborts the reload instead of silently leaking a worker.
+- Extended the real pinned-dependency sidecar probe to load a custom-extension project and then load an extension-free project through the same persistent sidecar. The second load exercises worker cleanup and confirms it does not trigger an additional script fetch.
+- Added a source-contract regression proving the cleanup ordering and worker registry behavior.
+- Fresh CI is required; the prior bridge CI attempts were affected by runner allocation failures and are not evidence for this lifecycle change.

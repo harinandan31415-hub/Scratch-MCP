@@ -188,8 +188,31 @@ Scratch.extensions.register({
             )
         if not isinstance(result, dict):
             raise RuntimeError("Pinned Scratch worker probe returned a non-object VM result.")
+
+        # Loading another project through the same persistent sidecar must retire
+        # the previous project's custom worker before starting the replacement VM.
+        clean_project = json.loads(json.dumps(project))
+        clean_project["targets"][0]["blocks"] = {}
+        clean_project["extensions"] = []
+        clean_project["extensionURLs"] = {}
+        clean_project_path = temporary_root / "scratch-worker-bridge-clean-reload.sb3"
+        with zipfile.ZipFile(clean_project_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("project.json", json.dumps(clean_project))
+            archive.writestr(asset_id + ".svg", svg)
+        reloaded = client.call("load", {
+            "path": str(clean_project_path),
+            "engine": "turbowarp",
+            "allowedExtensionUrls": [],
+            "allowedExtensionHosts": {},
+        })
+        if not isinstance(reloaded, dict):
+            raise RuntimeError("Scratch worker cleanup reload returned a non-object VM result.")
+        if len(requests) != 1:
+            raise RuntimeError("Reloading an extension-free project unexpectedly fetched another script.")
+
         return {
             "loaded": True,
+            "reload_after_custom_extension": True,
             "request_method": requests[0]["method"],
             "request_host": requests[0]["host"],
             "request_path": requests[0]["path"],

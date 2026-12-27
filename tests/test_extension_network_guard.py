@@ -111,6 +111,23 @@ class ExtensionNetworkGuardTests(unittest.TestCase):
         self.assertIn("scratch.extensions", setup)
         self.assertIn("setTimeout", setup)
 
+
+    def test_reloading_node_vm_terminates_previous_scratch_extension_workers(self) -> None:
+        source = LEGACY._NODE_SIDECAR_JS
+        self.assertIn("const scratchVmExtensionWorkers = new Set()", source)
+        self.assertIn("scratchVmExtensionWorkers.add(this)", source)
+        self.assertIn("scratchVmExtensionWorkers.delete(this)", source)
+        self.assertIn("await terminateScratchVmExtensionWorkers();", source)
+        self.assertIn("this._thread.terminate().finally(() => this._release())", source)
+        load_start = source.index("case 'load': {", source.index("async function handle(method"))
+        load_end = source.index("case 'greenFlag':", load_start)
+        load_handler = source[load_start:load_end]
+        self.assertLess(
+            load_handler.index("await terminateScratchVmExtensionWorkers();"),
+            load_handler.index("vm = loadVM(engine, extensionPolicy);"),
+        )
+        self.assertIn("if (typeof vm.quit === 'function') vm.quit();", load_handler)
+
     def test_penguinmod_custom_extensions_remain_disabled_in_node_vm(self) -> None:
         source = LEGACY._NODE_SIDECAR_JS
         load_start = source.index("function loadVM(engine, extensionPolicy")
