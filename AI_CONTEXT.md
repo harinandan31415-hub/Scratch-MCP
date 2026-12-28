@@ -14,7 +14,8 @@ Build an AI-first engineering environment that can achieve the meaningful outcom
 - `main` remains the original v4.0.0 baseline.
 
 ## Read order
-1. `docs/SESSION_HANDOFF.md` — read the **Live status override** at the top before older historical checkpoints.
+1. `docs/ACTIVE_GOAL.md` — current objective, definition of done, constraints, progress, blockers, and next action.
+2. `docs/SESSION_HANDOFF.md` — read the **Live status override** at the top before older historical checkpoints.
 2. `README.md` — product objective, architecture direction, core principles, and documentation index.
 3. `docs/PRODUCT_VISION.md`, `docs/ARCHITECTURE.md`, `docs/EDITOR_PARITY.md`, and `docs/SECURITY_MODEL.md` as relevant.
 4. `docs/ROADMAP.md`, `docs/TEST_STRATEGY.md`, and `docs/DEVELOPMENT_LOG.md`.
@@ -37,14 +38,21 @@ Build an AI-first engineering environment that can achieve the meaningful outcom
 - Keep Scratch, TurboWarp, PenguinMod, browser screenshot, and Node sidecar compatibility distinctions explicit.
 
 ## Current code and validation checkpoint
-- Live `v5-next` code checkpoint: `18194267d38f7969f02cfda739ae29289fa1a3bd46f86d80103b8a1d1868484e`.
-- The latest code change retires partial Scratch VM loads and terminates tracked extension workers if loading fails.
-- Push run [52062995830](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062995830) and PR run [52062999965](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062999965) ended as failures within seconds. The GitHub job records had no runner name and no steps; logs were unavailable. Treat these attempts as **inconclusive runner/queue failures**, not as passing validation and not as evidence that tests failed in code. The latest bridge/cleanup changes still require a complete successful current-head CI run.
-- Do not enable the public worker bridge just because code is present; require the full pinned-worker integration gate first.
-- The context-only documentation commits follow the recorded code checkpoint and do not alter implementation.
+- Latest project-code checkpoint: `18194267d38f7969f02cfda739ae29289fa1a3bd46f86d80103b8a1d1868484e`; latest code change retires partially loaded Scratch VMs and terminates tracked extension workers on load failure.
+- The branch's last documentation-only checkpoint before this Goal Mode change was `2f083070a903c765250a0041d2015a7817017f82370723e837cd5f855f828179`.
+- Latest observed push workflow on that checkpoint: [run 52322118385](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52322118385), completed with failures. The Windows filesystem security job passed. The Ubuntu compatibility job ran 202 tests and had one source-contract failure: `test_persistent_scratch_extension_bridge_remains_host_gated_until_ci_validation` expected a phrase to appear contiguously in extracted source, but the runtime message is split across adjacent string literals. The pinned dependency job failed in `_run_scratch_extension_worker_bridge_probe`: Node sidecar output was empty/non-JSON, causing `JSONDecodeError` / “Node sidecar returned invalid JSON-RPC output”; stderr was empty in the captured traceback. This is an actual test-run failure, not a runner-allocation failure.
+- The public remote Scratch extension worker bridge remains host-gated by `SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER=1`; do not remove this gate until the full current-head integration workflow passes.
+- PenguinMod remote custom extensions remain independently disabled. Frozen v4 compatibility remains exactly 59 tools and 7 resources.
+- No current-head code fix has been applied for these failures. The context-maintenance change must not be mistaken for a code validation or repair.
+
+## Goal workflow
+- The active objective is stored in `docs/ACTIVE_GOAL.md`; one active goal per project unless the user explicitly requests otherwise.
+- “Let's continue with Scratch MCP” resumes this repository and loads its active goal. Once the project is established in a conversation, “Let's continue our work” continues the same goal; adding “fast” prioritizes the next valuable action and keeps explanations concise without skipping safeguards or validation.
+- Support natural-language operations: set a new goal, report status, pause, resume, change, and complete only after verifying the definition of done.
+- Update the active goal and session handoff during substantial work. Archive materially replaced goals under `docs/goals/archive/` when useful.
 
 ## Next action
-Before any code change, verify live `v5-next` HEAD and PR #2 state. Retry/inspect current-head CI when runners are available. If CI reaches actual test steps, diagnose real failures; if it again fails before runner assignment, record that precisely and do not change code based on an unexecuted test suite.
+Verify live `v5-next` HEAD and PR #2 state, then investigate the two failures in push run 52322118385: the source-contract assertion and the Node sidecar worker-bridge smoke test. Do not remove the host gate or claim validation until the complete current-head integration workflow passes.
 
 ## Key documentation
 - Product vision: `docs/PRODUCT_VISION.md`
@@ -54,4 +62,5 @@ Before any code change, verify live `v5-next` HEAD and PR #2 state. Retry/inspec
 - Roadmap: `docs/ROADMAP.md`
 - Test strategy: `docs/TEST_STRATEGY.md`
 - Development log: `docs/DEVELOPMENT_LOG.md`
+- Active goal: `docs/ACTIVE_GOAL.md`
 - Session handoff: `docs/SESSION_HANDOFF.md`

@@ -2,17 +2,21 @@
 
 Last updated: 2026-12-28
 
+## Active goal
+No development goal is currently assigned. See [`docs/ACTIVE_GOAL.md`](ACTIVE_GOAL.md). The first suggested next task is to investigate the current-head CI failures below; do not begin unrelated work without the user's goal.
+
 ## Live status override — December 28, 2026
 
-This section supersedes older branch, HEAD, PR, and CI claims below wherever they differ. The detailed December 27 checkpoints are retained as historical engineering notes.
+This section supersedes older branch, HEAD, PR, and CI claims below wherever they differ. Detailed December 27 notes are historical.
 
-- Live working branch: `v5-next`; latest project-code checkpoint before context-only documentation: `18194267d38f7969f02cfda739ae29289fa1a3bd46f86d80103b8a1d1868484e`.
-- Latest code commit: `security: retire partial Scratch extension loads on failure`.
-- PR #2 remains OPEN + DRAFT, base `v5-foundation`; do not merge or mark ready. `main` remains untouched.
-- Push run [52062995830](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062995830) and PR run [52062999965](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062999965) failed before any job steps were recorded. All three jobs show no runner name, zero steps, and logs are unavailable. These attempts are inconclusive runner/queue failures: they do not validate the latest code, but they also do not establish a code-level test failure.
-- The recent code change cleans up a partially loaded VM and terminates tracked extension workers if project loading fails. The public remote Scratch extension worker bridge remains host-gated by `SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER=1`; do not remove the gate until the full current-head integration workflow passes.
-- PenguinMod remote custom extensions remain independently disabled. The frozen v4 contract remains 59 tools and 7 resources.
-- Next action: verify live `v5-next` and PR state, then obtain a complete current-head CI run when runners are available. Diagnose code only if actual test steps execute and fail.
+- Live working branch before this Goal Mode update: `v5-next`; latest project-code checkpoint: `18194267d38f7969f02cfda739ae29289fa1a3bd46f86d80103b8a1d1868484e`.
+- The branch's latest commit before this Goal Mode update was documentation-only: `2f083070a903c765250a0041d2015a7817017f82370723e837cd5f855f828179` (`docs: refresh live Scratch MCP session checkpoint`).
+- PR #2 remains OPEN + DRAFT, with base `v5-foundation`; do not merge it or mark it ready. `main` remains untouched.
+- Latest observed push workflow on the documentation checkpoint: [run 52322118385](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52322118385), completed with failures. The Windows filesystem security job passed. The Ubuntu v4 compatibility job ran 202 tests and had one source-contract failure: `test_persistent_scratch_extension_bridge_remains_host_gated_until_ci_validation` expected a phrase to appear contiguously in the extracted source, but the runtime message is split across adjacent string literals. The pinned dependency job failed in `_run_scratch_extension_worker_bridge_probe`: Node sidecar output was empty/non-JSON, causing `JSONDecodeError` / “Node sidecar returned invalid JSON-RPC output”; stderr was empty in the captured traceback. This is an actual test-run failure, not a runner-allocation failure.
+- The prior runs [52062995830](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062995830) and [52062999965](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062999965) failed before job steps and remain historical inconclusive runner failures; they are superseded by the actual test execution above.
+- The public remote Scratch extension worker bridge remains host-gated by `SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER=1`; do not remove this gate until the full current-head integration workflow passes.
+- PenguinMod remote custom extensions remain independently disabled. Frozen v4 compatibility remains exactly 59 tools and 7 resources.
+- Next technical action: investigate the brittle source-contract assertion and the sidecar smoke-test failure separately, then rerun the full current-head CI. Do not label the latest code validated.
 
 ## Historical checkpoint details — December 27
 
