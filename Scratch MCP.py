@@ -54,10 +54,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import contextvars
 import copy
 import csv
 import datetime
 import difflib
+import fnmatch
 import glob
 import hashlib
 import html as html_lib
@@ -71,11 +74,14 @@ import queue
 import random
 import re
 import shutil
+import stat as stat_lib
 import string
 import struct
 import subprocess
 import sys
 import tempfile
+import uuid
+import weakref
 import threading
 import time
 import wave
@@ -83,6 +89,18 @@ import zipfile
 from collections import defaultdict
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Callable, Optional
+
+# MCP injects this request context into tool handlers. The context parameter is
+# runtime-only and is excluded from the frozen v4 public tool schema.
+try:
+    from mcp.server.mcpserver import Context as MCPContext  # MCP SDK v2
+except ImportError:
+    try:
+        from mcp.server.fastmcp import Context as MCPContext  # MCP SDK v1
+    except ImportError:
+        class MCPContext:  # type: ignore[no-redef]
+            """Import-time placeholder when the optional MCP SDK is absent."""
+            pass
 
 # ---------------------------------------------------------------------------
 # Logging (ALWAYS stderr so stdio MCP JSON-RPC frames on stdout stay intact)
@@ -452,10 +470,36 @@ try:
     )
     from scratch_mcp.security.paths import (
         PathPolicyError as _PathPolicyError,
+        atomic_output_file as _atomic_output_file,
+        atomic_output_file_in_directory as _atomic_output_file_in_directory,
+        create_temporary_directory_in_directory as _create_temporary_directory_in_directory,
+        create_temporary_directory_anchor as _create_temporary_directory_anchor,
+        open_file_in_directory as _open_file_in_directory,
+        rename_directory_in_directory as _rename_directory_in_directory,
+        remove_tree_in_directory as _remove_tree_in_directory,
+        unlink_file_in_directory as _unlink_file_in_directory,
+        exclusive_output_file as _exclusive_output_file,
+        open_authorized_file as _open_authorized_file,
+        open_directory_anchor as _open_directory_anchor,
+        descriptor_relative_io_available as _descriptor_relative_io_available,
+        native_windows_handle_io_available as _native_windows_handle_io_available,
+        directory_anchor_subprocess_cwd as _directory_anchor_subprocess_cwd,
         path_policy_status as _path_policy_status,
         resolve_configured_path as _resolve_configured_path,
     )
-    from scratch_mcp.security.urls import validate_extension_url as _validate_extension_url
+    from scratch_mcp.security.urls import (
+        ExtensionNetworkError as _ExtensionNetworkError,
+        resolve_extension_host_addresses as _resolve_extension_host_addresses,
+        ExtensionTrustError as _ExtensionTrustError,
+        configured_trusted_extension_urls as _configured_trusted_extension_urls,
+        require_trusted_extension_url as _require_trusted_extension_url,
+        validate_extension_url as _validate_extension_url,
+    )
+    from scratch_mcp.security.process import (
+        ProcessSandboxError as _ProcessSandboxError,
+        build_linux_bubblewrap_command as _build_linux_bubblewrap_command,
+        run_windows_appcontainer_process as _run_windows_appcontainer_process,
+    )
     _V5_SECURITY_AVAILABLE = True
     _V5_SECURITY_IMPORT_ERROR = None
 except ImportError as _security_exc:
@@ -466,9 +510,31 @@ except ImportError as _security_exc:
     _validate_output_archive_names = None
     _validate_archive_infos = None
     _PathPolicyError = PermissionError
+    _atomic_output_file = None
+    _atomic_output_file_in_directory = None
+    _create_temporary_directory_in_directory = None
+    _create_temporary_directory_anchor = None
+    _open_file_in_directory = None
+    _rename_directory_in_directory = None
+    _remove_tree_in_directory = None
+    _unlink_file_in_directory = None
+    _exclusive_output_file = None
+    _open_authorized_file = None
+    _open_directory_anchor = None
+    _descriptor_relative_io_available = None
+    _native_windows_handle_io_available = None
+    _directory_anchor_subprocess_cwd = None
     _path_policy_status = None
     _resolve_configured_path = None
+    _resolve_extension_host_addresses = None
     _validate_extension_url = None
+    _ExtensionNetworkError = PermissionError
+    _ExtensionTrustError = PermissionError
+    _configured_trusted_extension_urls = None
+    _require_trusted_extension_url = None
+    _ProcessSandboxError = RuntimeError
+    _build_linux_bubblewrap_command = None
+    _run_windows_appcontainer_process = None
 
 
 
@@ -510,6 +576,92 @@ def ensure_file_path(path: str) -> pathlib.Path:
     if mode == "warn":
         LOG.warning("Workspace policy module unavailable; falling back to legacy path resolution.")
     return pathlib.Path(path).expanduser().resolve()
+
+
+def _trusted_extension_urls_for_project(
+    project_data: dict[str, Any],
+    *,
+    requested_urls: Optional[list[str]] = None,
+    enable_remote: bool = False,
+) -> list[str]:
+    """Select only project URLs explicitly trusted by the host, never by model input."""
+    if not enable_remote:
+        return []
+    if _configured_trusted_extension_urls is None or _require_trusted_extension_url is None:
+        raise PermissionError(
+            "Host-controlled extension trust requires the v5 security package."
+        )
+    trusted = _configured_trusted_extension_urls()
+    requested = (
+        {_require_trusted_extension_url(url) for url in requested_urls}
+        if requested_urls is not None else None
+    )
+    if requested is not None:
+        requested &= trusted
+
+    project_urls: set[str] = set()
+    values = (project_data.get("extensionURLs") or {}).values()
+    for raw_url in values:
+        try:
+            validated = _validate_extension_url(raw_url) if _validate_extension_url else None
+        except (ValueError, TypeError):
+            continue
+        if validated and validated in trusted and (requested is None or validated in requested):
+            project_urls.add(validated)
+    return sorted(project_urls)
+
+
+def _node_vm_extension_load_plan(
+    project_data: dict[str, Any],
+    *,
+    requested_urls: Optional[list[str]] = None,
+    enable_remote: bool = False,
+) -> list[str]:
+    """Return the fully host-trusted URL set, or refuse incomplete Node VM policy.
+
+    This is a policy preflight only. The persistent Node VM remains unable to
+    execute remote custom extensions until its editor-specific worker bridge can
+    enforce connection-pinned script loading.
+    """
+    if not isinstance(project_data, dict):
+        raise TypeError("project_data must be an object.")
+    extension_urls = project_data.get("extensionURLs") or {}
+    if not isinstance(extension_urls, dict):
+        raise ValueError("Project extensionURLs must be an object keyed by extension ID.")
+    raw_urls = list(extension_urls.values())
+    if len(raw_urls) > 100:
+        raise ValueError("A project may declare at most 100 custom extension URLs.")
+    if not raw_urls:
+        return []
+    if not enable_remote:
+        raise PermissionError(
+            "The project declares remote custom extensions. Set allow_remote_extensions=true "
+            "and configure every exact URL in the host-owned SCRATCH_MCP_TRUSTED_EXTENSION_URLS policy."
+        )
+    if _validate_extension_url is None:
+        raise PermissionError("Custom extension URL validation requires the v5 security package.")
+
+    for raw_url in raw_urls:
+        if not isinstance(raw_url, str):
+            raise PermissionError("Project custom extension URLs must be text values.")
+        try:
+            validated = _validate_extension_url(raw_url)
+        except (ValueError, TypeError) as exc:
+            raise PermissionError(f"Project contains an invalid custom extension URL: {exc}") from exc
+        if validated != raw_url or not raw_url.lower().startswith(("https://", "http://")):
+            raise PermissionError("Only exact validated HTTP(S) custom extension URLs are eligible for host trust.")
+
+    trusted_urls = _trusted_extension_urls_for_project(
+        project_data,
+        requested_urls=requested_urls,
+        enable_remote=True,
+    )
+    missing = set(raw_urls).difference(trusted_urls)
+    if missing:
+        raise PermissionError(
+            f"{len(missing)} project custom extension URL(s) are not both host-trusted and explicitly selected."
+        )
+    return trusted_urls
 
 
 def _parse_json_or_obj(value: Any, label: str = "JSON") -> Any:
@@ -598,47 +750,259 @@ def _unique_slugs(headings: list[str]) -> list[str]:
     return out
 
 
+_PROJECT_SYNC_LOCKS_GUARD = threading.Lock()
+_PROJECT_SYNC_LOCKS: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
+
+
+def _project_sync_lock(path: str | os.PathLike[str]) -> Any:
+    """Return the shared re-entrant lock for one canonical project path.
+
+    Weak values avoid retaining locks forever after projects are no longer active.
+    The guard protects registry creation; callers hold a strong reference while
+    entering the returned lock. Re-entrancy lets save_atomic share the same lock
+    when it is called from a transaction's larger commit critical section.
+    """
+    raw_path = os.fspath(path)
+    try:
+        canonical = str(pathlib.Path(raw_path).resolve(strict=False))
+    except (OSError, RuntimeError):
+        canonical = os.path.abspath(raw_path)
+    key = os.path.normcase(canonical)
+    with _PROJECT_SYNC_LOCKS_GUARD:
+        lock = _PROJECT_SYNC_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROJECT_SYNC_LOCKS[key] = lock
+        return lock
+
+
+def _create_project_backup(
+    source: pathlib.Path,
+    backup_dir: pathlib.Path,
+    *,
+    label: Optional[str] = None,
+) -> pathlib.Path:
+    """Create an exclusive, collision-resistant backup and verify its exact bytes."""
+    source = ensure_file_path(str(source))
+    backup_dir = ensure_file_path(str(backup_dir))
+    safe_label = re.sub(r"[^A-Za-z0-9_-]", "", label or "")[:32]
+    with _project_sync_lock(source):
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        label_part = f".{safe_label}" if safe_label else ""
+
+        def _stream_sha256(stream: Any) -> str:
+            digest = hashlib.sha256()
+            stream.seek(0)
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+            stream.seek(0)
+            return digest.hexdigest()
+
+        for _ in range(8):
+            token = uuid.uuid4().hex
+            backup = backup_dir / f"{source.stem}.{stamp}.{token}{label_part}{source.suffix}"
+            if _open_authorized_file is not None and _exclusive_output_file is not None:
+                try:
+                    with _open_authorized_file(source) as original:
+                        source_before = _stream_sha256(original)
+                        source_mode = os.fstat(original.fileno()).st_mode
+                        with _exclusive_output_file(backup, create_parents=True) as destination:
+                            original.seek(0)
+                            shutil.copyfileobj(original, destination, 1024 * 1024)
+                            if hasattr(os, "fchmod"):
+                                os.fchmod(destination.fileno(), stat_lib.S_IMODE(source_mode))
+                            source_after = _stream_sha256(original)
+                            backup_hash = _stream_sha256(destination)
+                            if source_before != source_after or source_after != backup_hash:
+                                raise IOError(f"Backup integrity verification failed for '{source}'.")
+                    return backup
+                except FileExistsError:
+                    continue
+
+            # Frozen v4 fallback when the centralized security package is absent.
+            if not source.is_file():
+                raise FileNotFoundError(f"Project file not found: {source}")
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            try:
+                fd = os.open(str(backup), flags, 0o600)
+            except FileExistsError:
+                continue
+            try:
+                source_before = _project_fingerprint(str(source))
+                with os.fdopen(fd, "wb") as destination:
+                    with source.open("rb") as original:
+                        shutil.copyfileobj(original, destination, 1024 * 1024)
+                    destination.flush()
+                    os.fsync(destination.fileno())
+                shutil.copystat(source, backup)
+                source_after = _project_fingerprint(str(source))
+                backup_fingerprint = _project_fingerprint(str(backup))
+                if source_before != source_after or source_after != backup_fingerprint:
+                    raise IOError(f"Backup integrity verification failed for '{source}'.")
+                return backup
+            except Exception:
+                backup.unlink(missing_ok=True)
+                raise
+        raise FileExistsError(f"Could not allocate a unique backup name for '{source}'.")
+
+
 # ---------------------------------------------------------------------------
 # Atomic .sb3 / .pmp Archive Store
 # ---------------------------------------------------------------------------
+@contextlib.contextmanager
+def _legacy_atomic_output_file(path: pathlib.Path):
+    """Compatibility fallback when the v5 path-security package is unavailable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.stem}.", suffix=".tmp", dir=str(path.parent)
+    )
+    temporary_path = pathlib.Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w+b") as stream:
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def _atomic_output_stream(path: str | os.PathLike[str]):
+    """Write through the shared atomic publisher, with a legacy fallback."""
+    output_context = (
+        _atomic_output_file(path)
+        if _atomic_output_file is not None
+        else _legacy_atomic_output_file(pathlib.Path(path))
+    )
+    with output_context as stream:
+        yield stream
+
+
+@contextlib.contextmanager
+def _atomic_runtime_child_stream(
+    directory: str | os.PathLike[str],
+    filename: str,
+    *,
+    anchor: Any = None,
+):
+    """Publish a fixed host-managed runtime child through its retained directory anchor."""
+    if _atomic_output_file_in_directory is not None:
+        output_context = _atomic_output_file_in_directory(
+            anchor if anchor is not None else directory, filename
+        )
+    else:
+        mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
+        if mode == "strict":
+            raise RuntimeError(
+                "Strict mode requires the Scratch MCP v5 runtime-directory output helper."
+            )
+        output_context = _legacy_atomic_output_file(pathlib.Path(directory) / filename)
+    with output_context as stream:
+        yield stream
+
+
+def _unlink_transaction_child(directory: str | os.PathLike[str], filename: str) -> None:
+    """Remove one transaction-private child without reopening its parent by path."""
+    if _unlink_file_in_directory is not None:
+        _unlink_file_in_directory(directory, filename, missing_ok=True)
+        return
+    if os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower() == "strict":
+        raise RuntimeError(
+            "Strict mode requires the Scratch MCP v5 transaction-child deletion helper."
+        )
+    (pathlib.Path(directory) / filename).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _authorized_input_stream(path: str | os.PathLike[str]):
+    """Open an authorized input through no-follow handles when available."""
+    if _open_authorized_file is not None:
+        with _open_authorized_file(path) as stream:
+            yield stream
+        return
+    with pathlib.Path(path).open("rb") as stream:
+        yield stream
+
+
+def _runtime_subprocess_cwd_kwargs(
+    directory: str | os.PathLike[str],
+    anchor: Any,
+) -> dict[str, Any]:
+    """Build process cwd arguments from the retained runtime root where possible."""
+    mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
+    if anchor is not None and _directory_anchor_subprocess_cwd is not None:
+        try:
+            cwd, pass_fds = _directory_anchor_subprocess_cwd(anchor)
+        except (_PathPolicyError, OSError, NotImplementedError) as exc:
+            if mode == "strict":
+                raise RuntimeError(
+                    "Strict workspace mode requires a handle-backed runtime subprocess working directory."
+                ) from exc
+            LOG.warning(
+                "Safe runtime subprocess cwd is unavailable; using the compatibility pathname fallback: %s",
+                exc,
+            )
+            return {"cwd": str(directory)}
+        options: dict[str, Any] = {"cwd": cwd}
+        if pass_fds:
+            options["pass_fds"] = pass_fds
+        return options
+    if mode == "strict":
+        raise RuntimeError(
+            "Strict workspace mode requires a handle-backed runtime subprocess working directory."
+        )
+    return {"cwd": str(directory)}
+
+
 class ProjectStore:
     """Thread-safe atomic reader/writer for Scratch 3 (.sb3) and PenguinMod (.pmp) ZIPs."""
 
     @staticmethod
     def load(path: str) -> tuple[dict[str, Any], dict[str, bytes]]:
         p = ensure_file_path(path)
-        if not p.is_file():
-            raise FileNotFoundError(f"Project file not found: {p}")
         assets: dict[str, bytes] = {}
         try:
-            with zipfile.ZipFile(p, "r") as zf:
-                infos = zf.infolist()
-                if _validate_archive_infos is not None:
-                    archive_stats = _validate_archive_infos(infos)
-                    total_uncompressed = archive_stats["uncompressed_bytes"]
-                else:
-                    total_uncompressed = sum(zi.file_size for zi in infos)
-                    if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+            if _open_authorized_file is not None:
+                archive_source = _open_authorized_file(p)
+            else:
+                if not p.is_file():
+                    raise FileNotFoundError(f"Project file not found: {p}")
+                archive_source = contextlib.closing(p.open("rb"))
+            with archive_source as source_stream:
+                with zipfile.ZipFile(source_stream, "r") as zf:
+                    infos = zf.infolist()
+                    if _validate_archive_infos is not None:
+                        archive_stats = _validate_archive_infos(infos)
+                        total_uncompressed = archive_stats["uncompressed_bytes"]
+                    else:
+                        total_uncompressed = sum(zi.file_size for zi in infos)
+                        if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                            raise ValueError(
+                                f"Archive '{p.name}' expands to {total_uncompressed:,} bytes "
+                                f"(exceeds safety limit of {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,} bytes)."
+                            )
+                    if _require_unique_archive_member is not None:
+                        project_info = _require_unique_archive_member(infos, "project.json")
+                    else:
+                        project_info = next((zi for zi in infos if zi.filename == "project.json"), None)
+                        if project_info is None:
+                            raise ValueError(f"'{p.name}' has no project.json — invalid .sb3/.pmp archive.")
+                    if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
                         raise ValueError(
-                            f"Archive '{p.name}' expands to {total_uncompressed:,} bytes "
-                            f"(exceeds safety limit of {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,} bytes)."
+                            f"project.json expands to {project_info.file_size:,} bytes "
+                            f"(limit {SCRATCH_JSON_LIMIT_BYTES:,} bytes)."
                         )
-                if _require_unique_archive_member is not None:
-                    project_info = _require_unique_archive_member(infos, "project.json")
-                else:
-                    project_info = next((zi for zi in infos if zi.filename == "project.json"), None)
-                    if project_info is None:
-                        raise ValueError(f"'{p.name}' has no project.json — invalid .sb3/.pmp archive.")
-                if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
-                    raise ValueError(
-                        f"project.json expands to {project_info.file_size:,} bytes "
-                        f"(limit {SCRATCH_JSON_LIMIT_BYTES:,} bytes)."
-                    )
-                raw_json = zf.read(project_info)
-                for info in infos:
-                    if info.filename == "project.json" or info.is_dir():
-                        continue
-                    assets[info.filename] = zf.read(info)
+                    raw_json = zf.read(project_info)
+                    for info in infos:
+                        if info.filename == "project.json" or info.is_dir():
+                            continue
+                        assets[info.filename] = zf.read(info)
         except zipfile.BadZipFile as exc:
             raise ValueError(f"'{p.name}' is not a valid ZIP/.sb3/.pmp archive.") from exc
 
@@ -660,16 +1024,34 @@ class ProjectStore:
         create_backup: bool = True,
         prune_unused_assets: bool = False,
     ) -> dict[str, Any]:
+        """Serialize writes to a project path, including its backup and replacement."""
+        with _project_sync_lock(path):
+            return ProjectStore._save_atomic_unlocked(
+                path,
+                project_data,
+                assets,
+                create_backup=create_backup,
+                prune_unused_assets=prune_unused_assets,
+            )
+
+    @staticmethod
+    def _save_atomic_unlocked(
+        path: str,
+        project_data: dict[str, Any],
+        assets: dict[str, bytes],
+        *,
+        create_backup: bool = True,
+        prune_unused_assets: bool = False,
+    ) -> dict[str, Any]:
         """Serialize project.json + assets to a temp ZIP, verify integrity, optionally
         back up the previous file, and atomically replace `path`."""
         p = ensure_file_path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
 
         if prune_unused_assets:
             used = ProjectStore.referenced_assets(project_data)
             assets = {k: v for k, v in assets.items() if k in used}
 
-        # Verify JSON round-trips cleanly before writing
+        # Verify JSON round-trips cleanly before writing.
         json_bytes = json.dumps(project_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         json.loads(json_bytes.decode("utf-8"))
 
@@ -677,23 +1059,27 @@ class ProjectStore:
         if _validate_output_archive_names is not None:
             _validate_output_archive_names(["project.json", *assets.keys()])
 
-        # Check every referenced costume/sound asset exists in assets dict
+        # Check every referenced costume/sound asset exists in assets dict.
         missing = sorted(a for a in ProjectStore.referenced_assets(project_data) if a not in assets)
         if missing:
             raise ValueError(f"Refusing to save corrupted project; missing asset(s): {missing[:10]}")
 
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{p.stem}.", suffix=".tmp", dir=str(p.parent))
-        os.close(fd)
-        tmp_path = pathlib.Path(tmp_name)
         backup_path: Optional[str] = None
-        try:
-            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        size_bytes = 0
+        with _atomic_output_stream(p) as temporary_stream:
+            with zipfile.ZipFile(
+                temporary_stream, "w", compression=zipfile.ZIP_DEFLATED
+            ) as zf:
                 zf.writestr("project.json", json_bytes)
                 for asset_name, blob in sorted(assets.items()):
                     zf.writestr(asset_name, blob)
 
-            # Post-write readback verification
-            with zipfile.ZipFile(tmp_path, "r") as zf:
+            temporary_stream.flush()
+            size_bytes = os.fstat(temporary_stream.fileno()).st_size
+            temporary_stream.seek(0)
+
+            # Verify the exact bytes that will be published, before replacement.
+            with zipfile.ZipFile(temporary_stream, "r") as zf:
                 bad = zf.testzip()
                 if bad is not None:
                     raise IOError(f"ZIP CRC verification failed on entry: {bad}")
@@ -701,27 +1087,29 @@ class ProjectStore:
                 if not isinstance(check.get("targets"), list):
                     raise IOError("Verification readback failed: targets missing.")
 
-            if create_backup and p.is_file():
-                bdir = p.parent / BACKUP_DIR_NAME
-                bdir.mkdir(parents=True, exist_ok=True)
-                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                bfile = bdir / f"{p.stem}.{stamp}{p.suffix}"
-                shutil.copy2(p, bfile)
-                backup_path = str(bfile)
+            if create_backup:
+                if _open_authorized_file is not None:
+                    try:
+                        with _open_authorized_file(p):
+                            pass
+                    except FileNotFoundError:
+                        project_exists = False
+                    else:
+                        project_exists = True
+                else:
+                    project_exists = p.is_file()
+                if project_exists:
+                    bdir = p.parent / BACKUP_DIR_NAME
+                    backup_path = str(_create_project_backup(p, bdir))
 
-            os.replace(tmp_path, p)
-            # Keep AI read indexes coherent after every atomic project write.
-            _invalidate = globals().get("_invalidate_project_cache")
-            if callable(_invalidate):
-                _invalidate(str(p))
-        except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
-            raise
+        # Keep AI read indexes coherent after every atomic project write.
+        _invalidate = globals().get("_invalidate_project_cache")
+        if callable(_invalidate):
+            _invalidate(str(p))
 
         return {
             "path": str(p),
-            "size_bytes": p.stat().st_size,
+            "size_bytes": size_bytes,
             "project_json_bytes": len(json_bytes),
             "asset_count": len(assets),
             "backup_path": backup_path,
@@ -798,12 +1186,18 @@ class ProjectStore:
         if _validate_output_archive_names is not None:
             _validate_output_archive_names(["sprite.json", *needed])
         out = ensure_file_path(output_sprite3)
-        out.parent.mkdir(parents=True, exist_ok=True)
         sprite_json = json.dumps(target, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("sprite.json", sprite_json)
-            for asset_name in sorted(needed):
-                zf.writestr(asset_name, assets[asset_name])
+        with _atomic_output_stream(out) as output_stream:
+            with zipfile.ZipFile(output_stream, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("sprite.json", sprite_json)
+                for asset_name in sorted(needed):
+                    zf.writestr(asset_name, assets[asset_name])
+            output_stream.flush()
+            output_stream.seek(0)
+            with zipfile.ZipFile(output_stream, "r") as verification:
+                bad_member = verification.testzip()
+                if bad_member is not None:
+                    raise IOError(f".sprite3 ZIP CRC verification failed on entry: {bad_member}")
         return {
             "sprite": target_name,
             "output_sprite3": str(out),
@@ -819,7 +1213,7 @@ class ProjectStore:
         if not sp.is_file():
             raise FileNotFoundError(f".sprite3 file not found: {sp}")
         sp_assets: dict[str, bytes] = {}
-        with zipfile.ZipFile(sp, "r") as zf:
+        with _authorized_input_stream(sp) as sprite_stream, zipfile.ZipFile(sprite_stream, "r") as zf:
             infos = zf.infolist()
             if _validate_archive_infos is not None:
                 _validate_archive_infos(infos)
@@ -3506,26 +3900,648 @@ const readline = require('readline');
 
 let vm = null;
 let loadedPath = null;
-let allowRemoteExtensions = false;
-let allowedExtensionUrls = new Set();
 
-function loadVM(engine) {
-  const pkg = engine === 'penguinmod' ? 'penguinmod-vm' : 'scratch-vm';
-  const VirtualMachine = require(pkg);
-  const instance = new VirtualMachine();
-  // Safe extension guard: block remote extension fetches unless explicitly allowlisted
-  if (instance.extensionManager && typeof instance.extensionManager.loadExtensionURL === 'function') {
-    const origLoad = instance.extensionManager.loadExtensionURL.bind(instance.extensionManager);
-    instance.extensionManager.loadExtensionURL = async (url) => {
-      if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
-        if (!allowRemoteExtensions && !allowedExtensionUrls.has(url)) {
-          throw new Error(`Blocked remote extension URL for safety: ${url}`);
+
+const SCRATCH_VM_EXTENSION_SCRIPT_LIMIT = 4 * 1024 * 1024;
+const SCRATCH_VM_EXTENSION_TOTAL_LIMIT = 20 * 1024 * 1024;
+const SCRATCH_VM_EXTENSION_WORKER_LIMIT = 32;
+const SCRATCH_VM_EXTENSION_FETCH_TIMEOUT_MS = 15000;
+const SCRATCH_VM_EXTENSION_SCRIPT_TIMEOUT_MS = 10000;
+
+let activeScratchVmWorkerPolicy = null;
+let scratchVmExtensionWorkerClass = null;
+let scratchVmExtensionWorkerCount = 0;
+const scratchVmExtensionWorkers = new Set();
+let scratchVmExtensionWorkerBundlePath = null;
+
+function createScratchVmExtensionPolicy(extensionPolicy = {}) {
+  const rawUrls = extensionPolicy.allowedExtensionUrls || [];
+  const rawHosts = extensionPolicy.allowedExtensionHosts || {};
+  if (!Array.isArray(rawUrls) || rawUrls.length > 100) {
+    throw new Error('A bounded host-approved Scratch extension URL list is required.');
+  }
+  if (!rawHosts || typeof rawHosts !== 'object' || Array.isArray(rawHosts)) {
+    throw new Error('Pinned Scratch extension host addresses must be an object.');
+  }
+
+  const net = require('node:net');
+  const allowedUrls = new Set();
+  const pinnedHosts = Object.create(null);
+  for (const rawUrl of rawUrls) {
+    if (typeof rawUrl !== 'string' || rawUrl.length > 8192) {
+      throw new Error('Invalid host-approved Scratch extension URL.');
+    }
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch (_) {
+      throw new Error('Invalid host-approved Scratch extension URL.');
+    }
+    if (
+      !['https:', 'http:'].includes(parsed.protocol) ||
+      !parsed.hostname || parsed.username || parsed.password
+    ) {
+      throw new Error('Only credential-free HTTP(S) Scratch extension scripts are supported.');
+    }
+    const hostKey = parsed.hostname
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.$/, '')
+      .toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(rawHosts, hostKey)) {
+      throw new Error('A Scratch extension host has no connection-time pinned address.');
+    }
+    const pinnedAddress = rawHosts[hostKey];
+    if (typeof pinnedAddress !== 'string' || net.isIP(pinnedAddress) === 0) {
+      throw new Error('A Scratch extension host has an invalid pinned numeric IP address.');
+    }
+    pinnedHosts[hostKey] = pinnedAddress;
+    allowedUrls.add(parsed.href);
+  }
+  return {allowedUrls, pinnedHosts};
+}
+
+function resolveScratchVmExtensionWorkerBundle() {
+  if (scratchVmExtensionWorkerBundlePath) return scratchVmExtensionWorkerBundlePath;
+  const vmEntry = require('node:fs').realpathSync(require.resolve('scratch-vm'));
+  const vmDirectory = require('node:path').dirname(vmEntry);
+  const workerPath = require('node:path').join(vmDirectory, 'extension-worker.js');
+  const fs = require('node:fs');
+  const metadata = fs.lstatSync(workerPath);
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size <= 0 || metadata.size > 32 * 1024 * 1024) {
+    throw new Error('The pinned Scratch VM Node extension-worker.js bundle is missing or unsafe.');
+  }
+  const realWorkerPath = fs.realpathSync(workerPath);
+  if (require('node:path').dirname(realWorkerPath) !== vmDirectory) {
+    throw new Error('The Scratch VM extension worker is not adjacent to its verified Node entry.');
+  }
+  const workerSource = fs.readFileSync(realWorkerPath, 'utf8');
+  for (const requiredMarker of ['allocateWorker', 'onWorkerInit', 'importScripts']) {
+    if (!workerSource.includes(requiredMarker)) {
+      throw new Error('The installed Scratch VM extension worker does not match the pinned dispatch contract.');
+    }
+  }
+  scratchVmExtensionWorkerBundlePath = realWorkerPath;
+  return realWorkerPath;
+}
+
+function fetchPinnedScratchExtensionScript(parsed, pinnedAddress) {
+  return new Promise((resolve, reject) => {
+    const net = require('node:net');
+    const tls = require('node:tls');
+    const transport = parsed.protocol === 'https:' ? require('node:https') :
+      (parsed.protocol === 'http:' ? require('node:http') : null);
+    const originalHostname = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (
+      !transport ||
+      net.isIP(pinnedAddress) === 0 ||
+      !['https:', 'http:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password
+    ) {
+      reject(new Error('Invalid or unsupported pinned Scratch extension destination.'));
+      return;
+    }
+
+    const options = {
+      protocol: parsed.protocol,
+      hostname: pinnedAddress,
+      port: Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80)),
+      method: 'GET',
+      path: (parsed.pathname || '/') + parsed.search,
+      headers: {
+        Host: parsed.host,
+        Accept: 'application/javascript, text/javascript, application/ecmascript, text/ecmascript, text/plain;q=0.9, */*;q=0.1',
+        'Accept-Encoding': 'identity',
+        Connection: 'close'
+      },
+      timeout: SCRATCH_VM_EXTENSION_FETCH_TIMEOUT_MS
+    };
+    if (parsed.protocol === 'https:') {
+      options.rejectUnauthorized = true;
+      options.checkServerIdentity = (_hostname, certificate) =>
+        tls.checkServerIdentity(originalHostname, certificate);
+      if (net.isIP(originalHostname) === 0) options.servername = originalHostname;
+    }
+
+    let settled = false;
+    let request;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      if (request) request.destroy();
+      reject(error);
+    };
+    request = transport.request(options, (response) => {
+      const statusCode = response.statusCode || 502;
+      if (statusCode >= 300 && statusCode < 400) {
+        fail(new Error('Scratch extension redirects are blocked.'));
+        return;
+      }
+      if (statusCode !== 200) {
+        fail(new Error('Scratch extension server returned a non-success status.'));
+        return;
+      }
+      const contentEncoding = String(response.headers['content-encoding'] || 'identity').toLowerCase();
+      if (contentEncoding !== 'identity') {
+        fail(new Error('Compressed Scratch extension responses are not supported.'));
+        return;
+      }
+      const contentType = String(response.headers['content-type'] || '')
+        .split(';', 1)[0].trim().toLowerCase();
+      const javascriptTypes = new Set([
+        '', 'application/javascript', 'text/javascript', 'application/ecmascript',
+        'text/ecmascript', 'application/x-javascript', 'text/plain'
+      ]);
+      if (!javascriptTypes.has(contentType)) {
+        fail(new Error('Scratch extension response is not a supported JavaScript content type.'));
+        return;
+      }
+      const declaredLength = response.headers['content-length'];
+      if (declaredLength !== undefined) {
+        const parsedLength = Number(declaredLength);
+        if (!Number.isSafeInteger(parsedLength) || parsedLength < 0 ||
+            parsedLength > SCRATCH_VM_EXTENSION_SCRIPT_LIMIT) {
+          fail(new Error('Scratch extension response exceeds the script size limit.'));
+          return;
         }
       }
-      return origLoad(url);
-    };
+
+      const chunks = [];
+      let totalBytes = 0;
+      response.on('data', (chunk) => {
+        if (settled) return;
+        totalBytes += chunk.length;
+        if (totalBytes > SCRATCH_VM_EXTENSION_SCRIPT_LIMIT) {
+          fail(new Error('Scratch extension response exceeds the script size limit.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('error', fail);
+      response.on('end', () => {
+        if (settled) return;
+        if (declaredLength !== undefined && totalBytes !== Number(declaredLength)) {
+          fail(new Error('Scratch extension response length did not match its declared size.'));
+          return;
+        }
+        settled = true;
+        resolve(Buffer.concat(chunks, totalBytes));
+      });
+    });
+    request.on('timeout', () => fail(new Error('Scratch extension request timed out.')));
+    request.on('error', fail);
+    request.end();
+  });
+}
+
+function scratchVmExtensionWorkerMain() {
+  const {parentPort, workerData} = require('node:worker_threads');
+  const vm = require('node:vm');
+  const nodeTimers = require('node:timers');
+  const activeTimers = new Map();
+  let sandboxContext = null;
+  let totalScriptBytes = 0;
+
+  function requestExtensionScript(url) {
+    const parsed = new URL(String(url));
+    if (!workerData.allowedExtensionUrls.includes(parsed.href)) {
+      throw new Error('Requested extension script is not in the host-pinned URL allowlist.');
+    }
+    const shared = new SharedArrayBuffer(8 + workerData.maxScriptBytes);
+    const control = new Int32Array(shared, 0, 2);
+    parentPort.postMessage({
+      kind: 'scratch-mcp:fetch-extension-script',
+      nonce: workerData.nonce,
+      url: parsed.href,
+      shared
+    });
+    const waitResult = Atomics.wait(control, 0, 0, workerData.fetchTimeoutMs + 5000);
+    if (waitResult === 'timed-out') {
+      throw new Error('Pinned Scratch extension script request timed out.');
+    }
+    if (Atomics.load(control, 0) !== 1) {
+      throw new Error('Pinned Scratch extension script request was rejected.');
+    }
+    const length = Atomics.load(control, 1);
+    if (length < 0 || length > workerData.maxScriptBytes) {
+      throw new Error('Pinned Scratch extension script response exceeded its size limit.');
+    }
+    totalScriptBytes += length;
+    if (totalScriptBytes > workerData.maxTotalScriptBytes) {
+      throw new Error('Scratch extension worker exceeded its cumulative script size limit.');
+    }
+    return new TextDecoder('utf-8', {fatal: true})
+      .decode(new Uint8Array(shared, 8, length));
   }
+
+  function runExtensionScript(url) {
+    if (!sandboxContext) throw new Error('Scratch extension sandbox is not initialized.');
+    const parsed = new URL(String(url));
+    const source = requestExtensionScript(parsed.href);
+    return vm.runInContext(source, sandboxContext, {
+      filename: parsed.href,
+      timeout: workerData.scriptTimeoutMs,
+      displayErrors: true
+    });
+  }
+
+  function registerExtensionNative(extension, callback) {
+    try {
+      const register = globalThis.Scratch &&
+        globalThis.Scratch.extensions &&
+        globalThis.Scratch.extensions.register;
+      if (typeof register !== 'function') {
+        callback('Scratch extension registration API is unavailable.');
+        return;
+      }
+      Promise.resolve(register(extension)).then(
+        () => callback(null),
+        error => callback(String(error && error.message || error))
+      );
+    } catch (error) {
+      callback(String(error && error.message || error));
+    }
+  }
+
+  function scheduleTimerNative(id, delay, repeat) {
+    const numericDelay = Number(delay);
+    const boundedDelay = Number.isFinite(numericDelay)
+      ? Math.max(0, Math.min(2147483647, numericDelay))
+      : 0;
+    const invoke = () => {
+      try {
+        vm.runInContext('__scratchMcpRunTimer(' + Number(id) + ')', sandboxContext, {
+          timeout: workerData.scriptTimeoutMs,
+          displayErrors: true
+        });
+      } catch (_) {
+        // A timer callback failure must not escape the extension worker boundary.
+      }
+      if (!repeat) activeTimers.delete(id);
+    };
+    const handle = repeat
+      ? nodeTimers.setInterval(invoke, boundedDelay)
+      : nodeTimers.setTimeout(invoke, boundedDelay);
+    activeTimers.set(id, {handle, repeat});
+  }
+
+  function cancelTimerNative(id) {
+    const entry = activeTimers.get(id);
+    if (!entry) return;
+    if (entry.repeat) nodeTimers.clearInterval(entry.handle);
+    else nodeTimers.clearTimeout(entry.handle);
+    activeTimers.delete(id);
+  }
+
+  function buildExtensionSandbox() {
+    const apiText = JSON.stringify({
+      ArgumentType: globalThis.Scratch.ArgumentType || {},
+      BlockType: globalThis.Scratch.BlockType || {},
+      TargetType: globalThis.Scratch.TargetType || {}
+    });
+    sandboxContext = vm.createContext(Object.create(null), {
+      codeGeneration: {strings: false, wasm: false}
+    });
+    const setupSource = [
+      '(function (nativeRegister, nativeImport, nativeSchedule, nativeCancel, apiText) {',
+      "  'use strict';",
+      '  const api = JSON.parse(apiText);',
+      '  const timerRegistry = new Map();',
+      '  let nextTimerId = 1;',
+      '  const scratch = Object.create(null);',
+      '  scratch.ArgumentType = Object.freeze(api.ArgumentType || Object.create(null));',
+      '  scratch.BlockType = Object.freeze(api.BlockType || Object.create(null));',
+      '  scratch.TargetType = Object.freeze(api.TargetType || Object.create(null));',
+      '  scratch.extensions = Object.freeze({',
+      '    register: function (extension) {',
+      '      return new Promise(function (resolve, reject) {',
+      '        try {',
+      '          nativeRegister(extension, function (error) {',
+      '            if (error) reject(new Error(String(error))); else resolve();',
+      '          });',
+      '        } catch (error) {',
+      '          reject(new Error(String(error && error.message || error)));',
+      '        }',
+      '      });',
+      '    }',
+      '  });',
+      "  Object.defineProperty(globalThis, 'Scratch', {value: Object.freeze(scratch), enumerable: true, configurable: false, writable: false});",
+      "  Object.defineProperty(globalThis, 'self', {value: globalThis, enumerable: true, configurable: false, writable: false});",
+      "  Object.defineProperty(globalThis, 'importScripts', {value: function (...urls) {",
+      '    for (const url of urls) {',
+      '      try { nativeImport(String(url)); }',
+      '      catch (error) { throw new Error(String(error && error.message || error)); }',
+      '    }',
+      '  }, configurable: false, writable: false});',
+      '  function makeTimer(callback, delay, args, repeat) {',
+      "    if (typeof callback !== 'function') throw new TypeError('Timer callback must be a function.');",
+      '    const id = nextTimerId++;',
+      '    timerRegistry.set(id, {callback, args, repeat});',
+      '    nativeSchedule(id, Number(delay) || 0, repeat);',
+      '    return id;',
+      '  }',
+      "  Object.defineProperty(globalThis, 'setTimeout', {value: function (callback, delay, ...args) { return makeTimer(callback, delay, args, false); }});",
+      "  Object.defineProperty(globalThis, 'setInterval', {value: function (callback, delay, ...args) { return makeTimer(callback, delay, args, true); }});",
+      "  Object.defineProperty(globalThis, 'clearTimeout', {value: function (id) { timerRegistry.delete(Number(id)); nativeCancel(Number(id)); }});",
+      "  Object.defineProperty(globalThis, 'clearInterval', {value: function (id) { timerRegistry.delete(Number(id)); nativeCancel(Number(id)); }});",
+      "  Object.defineProperty(globalThis, '__scratchMcpRunTimer', {value: function (id) {",
+      '    const timer = timerRegistry.get(Number(id));',
+      '    if (!timer) return;',
+      '    if (!timer.repeat) timerRegistry.delete(Number(id));',
+      '    timer.callback.apply(globalThis, timer.args);',
+      '  }, configurable: false, writable: false});',
+      '  globalThis.console = Object.freeze({log: function () {}, info: function () {}, warn: function () {}, error: function () {}});',
+      '})(globalThis.__scratchMcpRegisterNative, globalThis.__scratchMcpImportNative, globalThis.__scratchMcpScheduleNative, globalThis.__scratchMcpCancelNative, globalThis.__scratchMcpApiText);'
+    ].join('\n');
+    sandboxContext.__scratchMcpRegisterNative = registerExtensionNative;
+    sandboxContext.__scratchMcpImportNative = runExtensionScript;
+    sandboxContext.__scratchMcpScheduleNative = scheduleTimerNative;
+    sandboxContext.__scratchMcpCancelNative = cancelTimerNative;
+    sandboxContext.__scratchMcpApiText = apiText;
+    vm.runInContext(setupSource, sandboxContext, {
+      timeout: 1000,
+      displayErrors: true
+    });
+    delete sandboxContext.__scratchMcpRegisterNative;
+    delete sandboxContext.__scratchMcpImportNative;
+    delete sandboxContext.__scratchMcpScheduleNative;
+    delete sandboxContext.__scratchMcpCancelNative;
+    delete sandboxContext.__scratchMcpApiText;
+  }
+
+  globalThis.self = globalThis;
+  globalThis.onmessage = null;
+  globalThis.postMessage = data => parentPort.postMessage(data);
+  const messageListeners = new Set();
+  globalThis.addEventListener = (type, listener) => {
+    if (type === 'message' && typeof listener === 'function') messageListeners.add(listener);
+  };
+  globalThis.removeEventListener = (type, listener) => {
+    if (type === 'message') messageListeners.delete(listener);
+  };
+  globalThis.dispatchEvent = event => {
+    if (!event || event.type !== 'message') return false;
+    if (typeof globalThis.onmessage === 'function') globalThis.onmessage.call(globalThis, event);
+    for (const listener of messageListeners) listener.call(globalThis, event);
+    return true;
+  };
+  globalThis.importScripts = (...urls) => {
+    if (!sandboxContext) throw new Error('Scratch extension sandbox is not ready.');
+    for (const url of urls) runExtensionScript(url);
+  };
+  globalThis.location = {href: require('node:url').pathToFileURL(workerData.workerBundle).href};
+
+  parentPort.on('message', data => {
+    globalThis.dispatchEvent({
+      data,
+      type: 'message',
+      target: globalThis,
+      currentTarget: globalThis
+    });
+  });
+  parentPort.on('close', () => {
+    for (const id of activeTimers.keys()) cancelTimerNative(id);
+  });
+
+  require(workerData.workerBundle);
+  buildExtensionSandbox();
+}
+
+function installScratchVmExtensionWorkerBridge(extensionPolicy = {}) {
+  activeScratchVmWorkerPolicy = createScratchVmExtensionPolicy(extensionPolicy);
+  if (!scratchVmExtensionWorkerClass) {
+    const {Worker: NodeWorker} = require('node:worker_threads');
+    const crypto = require('node:crypto');
+    class ScratchVmExtensionWorker {
+      constructor(workerScript, options) {
+        if (workerScript !== './extension-worker.js' || options !== undefined) {
+          throw new Error('Scratch VM requested an unsupported extension worker path or option.');
+        }
+        if (!activeScratchVmWorkerPolicy) {
+          throw new Error('Scratch VM extension worker policy is unavailable.');
+        }
+        if (scratchVmExtensionWorkerCount >= SCRATCH_VM_EXTENSION_WORKER_LIMIT) {
+          throw new Error('Scratch VM extension worker limit exceeded.');
+        }
+        const workerBundle = resolveScratchVmExtensionWorkerBundle();
+        this._policy = activeScratchVmWorkerPolicy;
+        this._nonce = crypto.randomBytes(24).toString('hex');
+        this._closed = false;
+        this._released = false;
+        this.onmessage = null;
+        this.onerror = null;
+        this._thread = new NodeWorker(
+          '(' + scratchVmExtensionWorkerMain.toString() + ')()',
+          {
+            eval: true,
+            workerData: {
+              workerBundle,
+              nonce: this._nonce,
+              allowedExtensionUrls: Array.from(this._policy.allowedUrls),
+              maxScriptBytes: SCRATCH_VM_EXTENSION_SCRIPT_LIMIT,
+              maxTotalScriptBytes: SCRATCH_VM_EXTENSION_TOTAL_LIMIT,
+              fetchTimeoutMs: SCRATCH_VM_EXTENSION_FETCH_TIMEOUT_MS,
+              scriptTimeoutMs: SCRATCH_VM_EXTENSION_SCRIPT_TIMEOUT_MS
+            },
+            resourceLimits: {
+              maxOldGenerationSizeMb: 96,
+              maxYoungGenerationSizeMb: 24,
+              stackSizeMb: 4
+            }
+          }
+        );
+        scratchVmExtensionWorkerCount += 1;
+        scratchVmExtensionWorkers.add(this);
+        this._thread.on('message', message => {
+          if (message && message.kind === 'scratch-mcp:fetch-extension-script') {
+            if (message.nonce === this._nonce) {
+              this._handlePinnedScriptRequest(message);
+            }
+            return;
+          }
+          if (typeof this.onmessage === 'function') {
+            this.onmessage({data: message, type: 'message', target: this, currentTarget: this});
+          }
+        });
+        this._thread.on('error', error => {
+          if (typeof this.onerror === 'function') {
+            this.onerror({error, message: String(error && error.message || error), type: 'error', target: this});
+          }
+        });
+        this._thread.on('exit', () => {
+          this._closed = true;
+          this._release();
+        });
+      }
+
+      postMessage(message, transferList) {
+        this._thread.postMessage(message, transferList);
+      }
+
+      terminate() {
+        if (this._closed) return Promise.resolve(0);
+        this._closed = true;
+        return this._thread.terminate().finally(() => this._release());
+      }
+
+      _release() {
+        if (this._released) return;
+        this._released = true;
+        scratchVmExtensionWorkers.delete(this);
+        scratchVmExtensionWorkerCount = Math.max(0, scratchVmExtensionWorkerCount - 1);
+      }
+
+      _handlePinnedScriptRequest(message) {
+        let control = null;
+        try {
+          if (
+            !(message.shared instanceof SharedArrayBuffer) ||
+            message.shared.byteLength !== 8 + SCRATCH_VM_EXTENSION_SCRIPT_LIMIT
+          ) {
+            throw new Error('Invalid shared buffer for pinned Scratch extension loading.');
+          }
+          control = new Int32Array(message.shared, 0, 2);
+          const parsed = new URL(message.url);
+          if (!this._policy.allowedUrls.has(parsed.href)) {
+            throw new Error('Scratch VM requested a URL outside the host-pinned extension allowlist.');
+          }
+          const hostKey = parsed.hostname
+            .replace(/^\[|\]$/g, '')
+            .replace(/\.$/, '')
+            .toLowerCase();
+          if (!Object.prototype.hasOwnProperty.call(this._policy.pinnedHosts, hostKey)) {
+            throw new Error('Scratch VM requested an extension host without a pinned address.');
+          }
+          fetchPinnedScratchExtensionScript(parsed, this._policy.pinnedHosts[hostKey])
+            .then(body => {
+              new Uint8Array(message.shared, 8, body.length).set(body);
+              Atomics.store(control, 1, body.length);
+              Atomics.store(control, 0, 1);
+              Atomics.notify(control, 0);
+            })
+            .catch(() => {
+              Atomics.store(control, 1, 0);
+              Atomics.store(control, 0, -1);
+              Atomics.notify(control, 0);
+            });
+        } catch (_) {
+          if (control) {
+            Atomics.store(control, 1, 0);
+            Atomics.store(control, 0, -1);
+            Atomics.notify(control, 0);
+          }
+        }
+      }
+    }
+    scratchVmExtensionWorkerClass = ScratchVmExtensionWorker;
+  }
+  Object.defineProperty(globalThis, 'Worker', {
+    value: scratchVmExtensionWorkerClass,
+    configurable: false,
+    writable: false
+  });
+  return activeScratchVmWorkerPolicy;
+}
+
+
+async function terminateScratchVmExtensionWorkers() {
+  const workers = Array.from(scratchVmExtensionWorkers);
+  const results = await Promise.allSettled(workers.map(worker => worker.terminate()));
+  const failed = results.filter(result => result.status === 'rejected');
+  if (failed.length) {
+    throw new Error('Could not terminate every previous Scratch extension worker.');
+  }
+  if (scratchVmExtensionWorkers.size !== 0 || scratchVmExtensionWorkerCount !== 0) {
+    throw new Error('Scratch extension worker cleanup did not reach a zero-worker state.');
+  }
+}
+
+
+function loadVM(engine, extensionPolicy = {}) {
+  const pkg = engine === 'penguinmod' ? 'penguinmod-vm' : 'scratch-vm';
+  const requestedUrls = extensionPolicy.allowedExtensionUrls || [];
+  if (engine === 'penguinmod' && requestedUrls.length) {
+    throw new Error('PenguinMod Node VM custom extension loading remains disabled; its pinned worker and dispatch pipeline requires a separate bridge.');
+  }
+  let workerPolicy = null;
+  if (engine !== 'penguinmod') {
+    workerPolicy = installScratchVmExtensionWorkerBridge(extensionPolicy);
+  }
+  if (engine === 'penguinmod') {
+    const { DOMParser, parseHTML } = require('linkedom');
+    if (typeof globalThis.DOMParser === 'undefined') {
+      if (typeof DOMParser !== 'function') {
+        throw new Error('The PenguinMod Node runtime requires a DOMParser implementation.');
+      }
+      globalThis.DOMParser = DOMParser;
+    }
+    if (typeof globalThis.window === 'undefined') {
+      globalThis.window = parseHTML('<!doctype html><html><head></head><body></body></html>');
+    }
+    if (typeof globalThis.document === 'undefined' && globalThis.window.document) {
+      globalThis.document = globalThis.window.document;
+    }
+    if (typeof globalThis.location === 'undefined') {
+      globalThis.location = new URL('https://scratch-mcp.invalid/');
+    }
+  }
+  const VirtualMachine = require(pkg);
+  const instance = new VirtualMachine();
+  installNodeExtensionLoadPolicy(instance, engine, workerPolicy);
   return instance;
+}
+
+
+function installNodeExtensionLoadPolicy(instance, engine, workerPolicy) {
+  const manager = instance && instance.extensionManager;
+  if (
+    !manager ||
+    typeof manager.loadExtensionIdSync !== 'function' ||
+    typeof manager.isExtensionLoaded !== 'function' ||
+    typeof manager.loadExtensionURL !== 'function'
+  ) {
+    throw new Error(
+      'This Node VM build has no supported built-in extension loader; custom extension loading fails closed.'
+    );
+  }
+  const loadBuiltinExtension = manager.loadExtensionIdSync.bind(manager);
+  const isExtensionLoaded = manager.isExtensionLoaded.bind(manager);
+  const loadExtensionURL = manager.loadExtensionURL.bind(manager);
+  manager.loadExtensionURL = async (identifier) => {
+    if (typeof identifier !== 'string' || !identifier || identifier.length > 8192) {
+      throw new Error('Invalid extension identifier.');
+    }
+    if (/^[A-Za-z][A-Za-z0-9]*$/.test(identifier)) {
+      if (isExtensionLoaded(identifier)) return;
+      loadBuiltinExtension(identifier);
+      if (!isExtensionLoaded(identifier)) {
+        throw new Error(
+          'Extension "' + identifier + '" is not a bundled built-in extension.'
+        );
+      }
+      return;
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(identifier);
+    } catch (_) {
+      throw new Error(
+        'Custom extension paths and unsupported identifiers are disabled in the persistent Node VM.'
+      );
+    }
+    if (
+      engine !== 'turbowarp' ||
+      !workerPolicy ||
+      !workerPolicy.allowedUrls.has(parsed.href)
+    ) {
+      throw new Error(
+        'Custom extension URL is not in the exact host-pinned Scratch extension script policy.'
+      );
+    }
+    if (isExtensionLoaded(identifier)) return;
+    return loadExtensionURL(identifier);
+  };
 }
 
 function snapshot(what) {
@@ -3563,16 +4579,267 @@ function snapshot(what) {
   return { ...summary, targets, threads };
 }
 
+function fetchPinnedExtensionResponse(parsed, pinnedAddress, requestHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const net = require('net');
+    const tls = require('tls');
+    const transport = parsed.protocol === 'https:' ? require('https') :
+      (parsed.protocol === 'http:' ? require('http') : null);
+    const originalHostname = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (!transport || net.isIP(pinnedAddress) === 0) {
+      reject(new Error('Invalid or unsupported pinned extension destination.'));
+      return;
+    }
+
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    const headers = {
+      Host: parsed.host,
+      Accept: typeof requestHeaders.accept === 'string' ? requestHeaders.accept : '*/*',
+      'Accept-Encoding': 'identity',
+      Connection: 'close'
+    };
+    for (const name of ['origin', 'referer', 'user-agent']) {
+      if (typeof requestHeaders[name] === 'string' && !/[\r\n]/.test(requestHeaders[name])) {
+        headers[name] = requestHeaders[name];
+      }
+    }
+
+    const options = {
+      protocol: parsed.protocol,
+      hostname: pinnedAddress,
+      port,
+      method: 'GET',
+      path: (parsed.pathname || '/') + parsed.search,
+      headers,
+      timeout: 15000
+    };
+    if (parsed.protocol === 'https:') {
+      const tlsOptions = {
+        servername: parsed.hostname,
+        rejectUnauthorized: true,
+        checkServerIdentity: (_hostname, certificate) =>
+          tls.checkServerIdentity(originalHostname, certificate)
+      };
+      if (net.isIP(originalHostname) !== 0) delete tlsOptions.servername;
+      Object.assign(options, tlsOptions);
+    }
+
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const request = transport.request(options, (response) => {
+      const statusCode = response.statusCode || 502;
+      if (statusCode >= 300 && statusCode < 400) {
+        response.resume();
+        fail(new Error('Extension redirects are blocked.'));
+        return;
+      }
+
+      const chunks = [];
+      let totalBytes = 0;
+      response.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 20 * 1024 * 1024) {
+          fail(new Error('Extension response exceeds the screenshot resource limit.'));
+          request.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('error', fail);
+      response.on('end', () => {
+        if (settled) return;
+        settled = true;
+        const body = Buffer.concat(chunks);
+        const responseHeaders = {};
+        const hopByHop = new Set([
+          'connection', 'keep-alive', 'transfer-encoding',
+          'proxy-authenticate', 'proxy-authorization', 'upgrade', 'trailer', 'content-length'
+        ]);
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (value === undefined || hopByHop.has(name.toLowerCase())) continue;
+          responseHeaders[name] = Array.isArray(value) ? value.join(', ') : String(value);
+        }
+        responseHeaders['content-length'] = String(body.length);
+        resolve({status: statusCode, headers: responseHeaders, body});
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error('Extension request timed out.')));
+    request.on('error', fail);
+    request.end();
+  });
+}
+
+
+function installNetworkEgressGuards(scope, guardSource) {
+  const blockedNetworkTransport = function () {
+    throw new scope.DOMException(
+      'This network transport is disabled in the screenshot sandbox.',
+      'NotAllowedError'
+    );
+  };
+
+  for (const name of [
+    'RTCPeerConnection',
+    'webkitRTCPeerConnection',
+    'mozRTCPeerConnection',
+    'WebTransport',
+    'WebSocket',
+    'EventSource'
+  ]) {
+    const NativeConstructor = scope[name];
+    if (typeof NativeConstructor !== 'function') continue;
+
+    const prototype = NativeConstructor.prototype;
+    if (
+      prototype &&
+      Object.prototype.hasOwnProperty.call(prototype, 'constructor')
+    ) {
+      try {
+        scope.Object.defineProperty(prototype, 'constructor', {
+          value: blockedNetworkTransport,
+          configurable: false,
+          writable: false
+        });
+      } catch (_) {
+        throw new Error('Could not lock network constructor prototype: ' + name);
+      }
+    }
+
+    try {
+      scope.Object.defineProperty(scope, name, {
+        value: blockedNetworkTransport,
+        configurable: false,
+        writable: false
+      });
+    } catch (_) {
+      throw new Error('Could not disable browser network transport: ' + name);
+    }
+  }
+
+  const installWorkerGuard = (constructorName) => {
+    const NativeWorker = scope[constructorName];
+    if (typeof NativeWorker !== 'function' || NativeWorker.__scratchMcpEgressGuarded) {
+      return;
+    }
+    const GuardedWorker = new scope.Proxy(NativeWorker, {
+      construct(target, args) {
+        if (!scope.Blob || !scope.URL || !scope.location || typeof guardSource !== 'string') {
+          throw new Error('Worker egress guard bootstrap is unavailable.');
+        }
+        const originalUrl = args[0] instanceof scope.URL ? args[0].href : String(args[0]);
+        const resolvedUrl = new scope.URL(originalUrl, scope.location.href).href;
+        if (!/^(https?:|blob:|file:|data:)/i.test(resolvedUrl)) {
+          throw new Error('Unsupported worker script scheme in screenshot sandbox.');
+        }
+
+        const workerOptions = args[1] && typeof args[1] === 'object' ? args[1] : {};
+        const moduleWorker = workerOptions.type === 'module';
+        const classicImportScriptsGuard = moduleWorker
+          ? ''
+          : 'const originalImportScripts = self.importScripts.bind(self);\n' +
+            'self.importScripts = (...urls) => originalImportScripts(...urls.map((url) => new URL(url, ' +
+            JSON.stringify(resolvedUrl) + ').href));\n';
+        const workerBootstrap =
+          '(' + guardSource + ')(self, ' + JSON.stringify(guardSource) + ');\n' +
+          classicImportScriptsGuard +
+          (moduleWorker
+            ? 'import(' + JSON.stringify(resolvedUrl) + ').finally(() => URL.revokeObjectURL(location.href));\n'
+            : 'try { importScripts(' + JSON.stringify(resolvedUrl) + '); } finally { URL.revokeObjectURL(location.href); }\n');
+        const bootstrapUrl = scope.URL.createObjectURL(
+          new scope.Blob([workerBootstrap], {type: 'text/javascript'})
+        );
+        const worker = scope.Reflect.construct(target, [bootstrapUrl, ...args.slice(1)]);
+        const releaseBootstrap = () => {
+          try {
+            scope.URL.revokeObjectURL(bootstrapUrl);
+          } catch (_) {}
+        };
+        worker.addEventListener('error', releaseBootstrap, {once: true});
+        const originalTerminate = worker.terminate.bind(worker);
+        worker.terminate = () => {
+          releaseBootstrap();
+          return originalTerminate();
+        };
+        return worker;
+      }
+    });
+    scope.Object.defineProperty(GuardedWorker, '__scratchMcpEgressGuarded', {
+      value: true,
+      configurable: false,
+      writable: false
+    });
+    scope.Object.defineProperty(scope, 'Worker', {
+      value: GuardedWorker,
+      configurable: false,
+      writable: false
+    });
+    scope.Object.defineProperty(scope.Worker.prototype, 'constructor', {
+      value: GuardedWorker,
+      configurable: false,
+      writable: false
+    });
+  };
+
+  installWorkerGuard('Worker');
+
+  if (typeof scope.SharedWorker === 'function') {
+    const sharedWorkerPrototype = scope.SharedWorker.prototype;
+    if (
+      sharedWorkerPrototype &&
+      Object.prototype.hasOwnProperty.call(sharedWorkerPrototype, 'constructor')
+    ) {
+      scope.Object.defineProperty(sharedWorkerPrototype, 'constructor', {
+        value: blockedNetworkTransport,
+        configurable: false,
+        writable: false
+      });
+    }
+    scope.Object.defineProperty(scope, 'SharedWorker', {
+      value: blockedNetworkTransport,
+      configurable: false,
+      writable: false
+    });
+  }
+}
+
 async function handle(method, params = {}) {
   switch (method) {
     case 'ping':
       return { ok: true, node: process.version };
     case 'load': {
-      allowRemoteExtensions = Boolean(params.allowRemoteExtensions);
-      allowedExtensionUrls = new Set(params.allowedExtensionUrls || []);
-      vm = loadVM(params.engine || 'turbowarp');
+      const engine = params.engine || 'turbowarp';
+      const extensionPolicy = {
+        allowedExtensionUrls: params.allowedExtensionUrls || [],
+        allowedExtensionHosts: params.allowedExtensionHosts || {}
+      };
+      if (
+        engine === 'penguinmod' &&
+        Array.isArray(extensionPolicy.allowedExtensionUrls) &&
+        extensionPolicy.allowedExtensionUrls.length
+      ) {
+        throw new Error('PenguinMod remote custom extensions remain disabled until its distinct worker pipeline has a separately audited bridge.');
+      }
       const buf = fs.readFileSync(params.path);
-      await vm.loadProject(buf);
+      if (vm) {
+        if (typeof vm.stopAll === 'function') vm.stopAll();
+        if (typeof vm.quit === 'function') vm.quit();
+      }
+      await terminateScratchVmExtensionWorkers();
+      vm = loadVM(engine, extensionPolicy);
+      try {
+        await vm.loadProject(buf);
+      } catch (loadError) {
+        if (typeof vm.stopAll === 'function') vm.stopAll();
+        if (typeof vm.quit === 'function') vm.quit();
+        vm = null;
+        loadedPath = null;
+        await terminateScratchVmExtensionWorkers();
+        throw loadError;
+      }
       loadedPath = params.path;
       return snapshot('summary');
     }
@@ -3618,26 +4885,69 @@ async function handle(method, params = {}) {
     }
     case 'screenshot': {
       const { chromium } = require('playwright');
-      const scaffPkg = require.resolve('@turbowarp/scaffolding/dist/scaffolding-min.js');
+      const scaffPkg = require.resolve('@turbowarp/scaffolding/min');
       const scaffCode = fs.readFileSync(scaffPkg, 'utf8');
       const projectB64 = fs.readFileSync(params.path).toString('base64');
       const browser = await chromium.launch({ headless: true });
+      let context = null;
       try {
-        const page = await browser.newPage({ viewport: { width: 520, height: 420 } });
+        context = await browser.newContext({
+          viewport: { width: 520, height: 420 },
+          serviceWorkers: 'block'
+        });
+        if (typeof context.routeWebSocket !== 'function') {
+          throw new Error(
+            'Playwright 1.48 or newer is required to block WebSocket egress in the screenshot sandbox.'
+          );
+        }
+        await context.routeWebSocket('**/*', async (webSocketRoute) => {
+          await webSocketRoute.close({
+            code: 1008,
+            reason: 'WebSocket egress is disabled in the screenshot sandbox.'
+          });
+        });
+        await context.addInitScript(
+          installNetworkEgressGuards,
+          installNetworkEgressGuards.toString()
+        );
+        const page = await context.newPage();
         const allowedExtensionUrls = new Set(
           (params.allowedExtensionUrls || []).map((value) => new URL(value).href)
         );
-        await page.route('**/*', (route) => {
-          const url = route.request().url();
-          if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('blob:')) return route.continue();
-          try {
-            if (allowedExtensionUrls.has(new URL(url).href)) return route.continue();
-          } catch (_) {
-            // Invalid or opaque request URLs remain blocked.
+        const allowedExtensionHosts = params.allowedExtensionHosts || {};
+        await context.route('**/*', async (route) => {
+          const request = route.request();
+          const url = request.url();
+          if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('blob:')) {
+            return route.continue();
           }
-          return route.abort();
+          try {
+            const parsed = new URL(url);
+            if (
+              request.method() !== 'GET' ||
+              !allowedExtensionUrls.has(parsed.href)
+            ) {
+              return route.abort();
+            }
+            const hostKey = parsed.hostname
+              .replace(/^\[|\]$/g, '')
+              .replace(/\.$/, '')
+              .toLowerCase();
+            if (!Object.prototype.hasOwnProperty.call(allowedExtensionHosts, hostKey)) {
+              return route.abort();
+            }
+            const pinnedAddress = allowedExtensionHosts[hostKey];
+            if (!pinnedAddress) return route.abort();
+            const response = await fetchPinnedExtensionResponse(
+              parsed, pinnedAddress, request.headers()
+            );
+            return route.fulfill(response);
+          } catch (_) {
+            // Invalid URLs, redirects and network failures fail closed.
+            return route.abort();
+          }
         });
-        await page.setContent(`<!doctype html><html><body style="margin:0;background:#111"><div id="stage" style="width:480px;height:360px"></div><script>${scaffCode}</script></body></html>`);
+        await page.setContent('<!doctype html><html><body style="margin:0;background:#111"><div id="stage" style="width:480px;height:360px"></div><script>' + scaffCode + '</script></body></html>');
         await page.evaluate(async ({ b64, frames }) => {
           const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
           const scaffolding = new Scaffolding.Scaffolding();
@@ -3651,6 +4961,7 @@ async function handle(method, params = {}) {
         }, { b64: projectB64, frames: Number(params.frames || 5) });
         await page.locator('#stage').screenshot({ path: params.outputPath });
       } finally {
+        if (context) await context.close();
         await browser.close();
       }
       return { outputPath: params.outputPath };
@@ -3684,41 +4995,239 @@ class NodeSidecarClient:
     """Lazy persistent JSON-RPC bridge to the local Node.js TurboWarp/PenguinMod sidecar."""
 
     def __init__(self, runtime_dir: Optional[str] = None) -> None:
-        self.runtime_dir = pathlib.Path(runtime_dir or os.environ.get("SCRATCH_MCP_RUNTIME_DIR", SIDECAR_DEFAULT_DIR)).resolve()
+        configured_runtime = (
+            runtime_dir
+            if runtime_dir is not None
+            else os.environ.get("SCRATCH_MCP_RUNTIME_DIR")
+        )
+        self._runtime_dir_is_host_default = configured_runtime is None
+        if configured_runtime is None:
+            configured_runtime = SIDECAR_DEFAULT_DIR
+        self.runtime_dir = pathlib.Path(configured_runtime).expanduser()
+        if not self.runtime_dir.is_absolute():
+            self.runtime_dir = pathlib.Path(os.path.abspath(self.runtime_dir))
         self._proc: Optional[subprocess.Popen[str]] = None
         self._stdout_lines: Optional[queue.Queue[Optional[str]]] = None
         self._stderr_file: Any = None
         self._lock = threading.Lock()
         self._req_id = 0
 
+    def _runtime_child_path(self, name: str) -> pathlib.Path:
+        """Resolve a fixed sidecar child and refuse symlink escapes from its root."""
+        root = self.runtime_dir.expanduser()
+        if not root.is_absolute():
+            root = pathlib.Path(os.path.abspath(root))
+        candidate = root / name
+        try:
+            resolved = candidate.resolve(strict=False)
+            resolved.relative_to(root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise PermissionError(
+                f"Runtime sidecar path '{candidate}' escapes or cannot be resolved "
+                f"inside '{root}'."
+            ) from exc
+        return resolved
+
     def is_ready(self) -> bool:
+        sidecar_path = self._runtime_child_path("sidecar.js")
+        node_modules_path = self._runtime_child_path("node_modules")
         return (
-            (self.runtime_dir / "sidecar.js").is_file()
-            and (self.runtime_dir / "node_modules").is_dir()
+            sidecar_path.is_file()
+            and node_modules_path.is_dir()
             and shutil.which("node") is not None
         )
 
     def setup(self, *, install: bool = False, include_penguinmod: bool = False, include_packager: bool = True, include_scaffolding: bool = False) -> dict[str, Any]:
-        # The default is a host-managed app-data directory. Explicit runtime_dir
-        # arguments are authorized by vm_setup_sidecar before reaching this method.
-        self.runtime_dir = self.runtime_dir.expanduser().resolve()
-        self.runtime_dir.mkdir(parents=True, exist_ok=True)
-        sidecar_path = self.runtime_dir / "sidecar.js"
-        sidecar_path.write_text(_NODE_SIDECAR_JS, encoding="utf-8")
+        """Prepare the host-managed runtime root before writing any sidecar files."""
+        requested_root = self.runtime_dir.expanduser()
+        if not requested_root.is_absolute():
+            requested_root = pathlib.Path(os.path.abspath(requested_root))
+
+        # The default app-data root is host-managed. Explicit paths must pass the
+        # configured workspace policy before any directory is created.
+        if not self._runtime_dir_is_host_default:
+            requested_root = ensure_file_path(str(requested_root))
+        self.runtime_dir = requested_root
+
+        has_native_anchor = bool(
+            _open_directory_anchor is not None
+            and (
+                (_descriptor_relative_io_available is not None and _descriptor_relative_io_available())
+                or (
+                    os.name == "nt"
+                    and _native_windows_handle_io_available is not None
+                    and _native_windows_handle_io_available()
+                )
+            )
+        )
+        anchor = None
+        if has_native_anchor:
+            anchor = _open_directory_anchor(
+                requested_root,
+                writable=True,
+                create=True,
+                create_mode=0o700,
+            )
+            self.runtime_dir = anchor.path
+        else:
+            mode = os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower()
+            if mode == "strict":
+                raise RuntimeError(
+                    "Strict mode requires native no-follow directory creation for the runtime root."
+                )
+            # Compatibility fallback only when no native directory backend exists.
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            return self._setup_with_anchor(
+                anchor,
+                install=install,
+                include_penguinmod=include_penguinmod,
+                include_packager=include_packager,
+                include_scaffolding=include_scaffolding,
+            )
+        finally:
+            if anchor is not None:
+                anchor.close()
+
+    def _setup_with_anchor(
+        self,
+        anchor,
+        *,
+        install: bool,
+        include_penguinmod: bool,
+        include_packager: bool,
+        include_scaffolding: bool,
+    ) -> dict[str, Any]:
+        # Lifecycle hooks remain disabled by default. Network-enabled
+        # dependency acquisition is separated from offline hook execution:
+        # bubblewrap on Linux and a no-capability AppContainer on Windows.
+        allow_npm_lifecycle_scripts = (
+            os.environ.get("SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS", "").strip() == "1"
+        )
+        npm_lifecycle_sandbox_mode = os.environ.get(
+            "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX", ""
+        ).strip().lower()
+        if npm_lifecycle_sandbox_mode not in {"", "bubblewrap", "appcontainer"}:
+            raise ValueError(
+                "SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX must be unset, 'bubblewrap', or 'appcontainer'."
+            )
+        npm_lifecycle_sandbox_enabled = bool(
+            install and allow_npm_lifecycle_scripts
+            and npm_lifecycle_sandbox_mode in {"bubblewrap", "appcontainer"}
+        )
+        bubblewrap_executable = None
+        node_executable = None
+        windows_node_path = None
+        windows_npm_root = None
+        if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap":
+            if sys.platform != "linux":
+                raise RuntimeError(
+                    "The requested bubblewrap lifecycle sandbox is supported only on Linux."
+                )
+            if _build_linux_bubblewrap_command is None:
+                raise RuntimeError(
+                    "The Linux bubblewrap sandbox requires the complete Scratch MCP security package."
+                )
+            bubblewrap_executable = shutil.which("bwrap")
+            if not bubblewrap_executable:
+                raise RuntimeError(
+                    "The npm lifecycle sandbox was requested, but bubblewrap (bwrap) "
+                    "is not available. Lifecycle scripts were not run."
+                )
+            node_executable = shutil.which("node")
+            if not node_executable:
+                raise RuntimeError(
+                    "The npm lifecycle sandbox requires Node.js on the host PATH."
+                )
+        elif npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "appcontainer":
+            if sys.platform != "win32":
+                raise RuntimeError(
+                    "The AppContainer npm lifecycle sandbox is supported only on Windows."
+                )
+            if _run_windows_appcontainer_process is None:
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires the complete Scratch MCP security package."
+                )
+            node_executable = shutil.which("node")
+            npm_executable = shutil.which("npm")
+            if not node_executable or not npm_executable:
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires Node.js and npm on the host PATH."
+                )
+            try:
+                windows_node_path = pathlib.Path(node_executable).resolve(strict=True)
+                npm_command_path = pathlib.Path(npm_executable).resolve(strict=True)
+                windows_node_modules = windows_node_path.parent / "node_modules"
+                windows_npm_root = windows_node_modules / "npm"
+                for runtime_directory in (windows_node_modules, windows_npm_root):
+                    metadata = runtime_directory.lstat()
+                    if (
+                        stat_lib.S_ISLNK(metadata.st_mode)
+                        or not stat_lib.S_ISDIR(metadata.st_mode)
+                        or getattr(metadata, "st_file_attributes", 0) & 0x400
+                    ):
+                        raise RuntimeError(
+                            "The Windows AppContainer npm toolchain must not contain "
+                            "a symlink or reparse-point package directory."
+                        )
+                windows_npm_root = windows_npm_root.resolve(strict=True)
+                windows_npm_cli = (windows_npm_root / "bin" / "npm-cli.js").resolve(strict=True)
+                windows_npm_cli.relative_to(windows_npm_root)
+            except (OSError, RuntimeError) as exc:
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires the standard Node.js "
+                    "installation layout with node_modules/npm/bin/npm-cli.js."
+                ) from exc
+            if (
+                not windows_node_path.is_file()
+                or not npm_command_path.is_file()
+                or npm_command_path.parent != windows_node_path.parent
+                or not windows_npm_root.is_dir()
+                or not windows_npm_cli.is_file()
+            ):
+                raise RuntimeError(
+                    "The Windows AppContainer sandbox requires node.exe, npm.cmd, and "
+                    "node_modules/npm/bin/npm-cli.js from the same Node.js installation."
+                )
+
+        # Authorize each generated/consumed child, not just the runtime root:
+        # a pre-existing symlink must not redirect writes or npm into another tree.
+        sidecar_path = self._runtime_child_path("sidecar.js")
+        package_json = self._runtime_child_path("package.json")
+        lock_path = self._runtime_child_path("package-lock.json")
+        _node_modules_path = self._runtime_child_path("node_modules")
+        with _atomic_runtime_child_stream(self.runtime_dir, "sidecar.js", anchor=anchor) as sidecar_stream:
+            sidecar_stream.write(_NODE_SIDECAR_JS.encode("utf-8"))
         version_env = {
             "scratch-vm": "SCRATCH_MCP_SCRATCH_VM_VERSION",
-            "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_VERSION",
+            "penguinmod-vm": "SCRATCH_MCP_PENGUINMOD_VM_GIT_REF",
+            "linkedom": "SCRATCH_MCP_LINKEDOM_VERSION",
             "@turbowarp/packager": "SCRATCH_MCP_PACKAGER_VERSION",
             "@turbowarp/scaffolding": "SCRATCH_MCP_SCAFFOLDING_VERSION",
             "playwright": "SCRATCH_MCP_PLAYWRIGHT_VERSION",
         }
 
         def _dep_version(package: str) -> str:
-            return os.environ.get(version_env[package], "latest").strip() or "latest"
+            configured = os.environ.get(version_env[package], "").strip()
+            if package == "penguinmod-vm":
+                if not configured:
+                    return "latest"
+                if not re.fullmatch(r"[0-9a-fA-F]{40}", configured):
+                    raise ValueError(
+                        "PenguinMod VM must be pinned to a full 40-character "
+                        "commit SHA. Set SCRATCH_MCP_PENGUINMOD_VM_GIT_REF."
+                    )
+                return (
+                    "git+https://github.com/PenguinMod/PenguinMod-Vm.git#"
+                    + configured.lower()
+                )
+            return configured or "latest"
 
         deps: dict[str, str] = {"scratch-vm": _dep_version("scratch-vm")}
         if include_penguinmod:
             deps["penguinmod-vm"] = _dep_version("penguinmod-vm")
+            deps["linkedom"] = _dep_version("linkedom")
         if include_packager:
             deps["@turbowarp/packager"] = _dep_version("@turbowarp/packager")
         if include_scaffolding:
@@ -3726,14 +5235,25 @@ class NodeSidecarClient:
             deps["playwright"] = _dep_version("playwright")
 
         if install:
+            semver_pin = r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?"
+
+            def _is_exact_dependency_pin(name: str, version: str) -> bool:
+                if name == "penguinmod-vm":
+                    return bool(re.fullmatch(
+                        r"git\+https://github[.]com/PenguinMod/PenguinMod-Vm[.]git#[0-9a-f]{40}",
+                        version,
+                    ))
+                return bool(re.fullmatch(semver_pin, version))
+
             unpinned = {
                 name: version for name, version in deps.items()
-                if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?", version)
+                if not _is_exact_dependency_pin(name, version)
             }
             if unpinned:
                 required = ", ".join(f"{name}={version_env[name]}" for name in unpinned)
                 raise ValueError(
-                    "Reproducible installation requires exact x.y.z dependency pins. "
+                    "Reproducible installation requires exact registry version pins "
+                    "and a full Git commit pin for the PenguinMod VM. "
                     f"Set these environment variables: {required}"
                 )
 
@@ -3743,9 +5263,9 @@ class NodeSidecarClient:
             "version": SERVER_VERSION,
             "dependencies": deps,
         }
-        package_json = self.runtime_dir / "package.json"
-        package_json.write_text(json.dumps(pkg, indent=2) + chr(10), encoding="utf-8")
-        lock_path = self.runtime_dir / "package-lock.json"
+        package_bytes = (json.dumps(pkg, indent=2) + chr(10)).encode("utf-8")
+        with _atomic_runtime_child_stream(self.runtime_dir, "package.json", anchor=anchor) as package_stream:
+            package_stream.write(package_bytes)
 
         result: dict[str, Any] = {
             "runtime_dir": str(self.runtime_dir),
@@ -3757,30 +5277,344 @@ class NodeSidecarClient:
             "reproducible": bool(lock_path.is_file() and all(v != "latest" for v in deps.values())),
             "node_available": shutil.which("node") is not None,
             "npm_installed": False,
+            "npm_lifecycle_scripts_enabled": bool(install and allow_npm_lifecycle_scripts),
+            "npm_lifecycle_scripts_policy": (
+                "host_opt_in" if allow_npm_lifecycle_scripts else "disabled_by_default"
+            ),
+            "npm_lifecycle_scripts_sandboxed": npm_lifecycle_sandbox_enabled,
+            "npm_lifecycle_scripts_sandbox_policy": (
+                "linux_bubblewrap_network_isolated"
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap"
+                else "windows_appcontainer_network_isolated"
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "appcontainer"
+                else "same_identity_unsandboxed"
+                if install and allow_npm_lifecycle_scripts
+                else "configured_but_scripts_disabled"
+                if npm_lifecycle_sandbox_mode in {"bubblewrap", "appcontainer"}
+                else "not_requested"
+            ),
         }
         if install:
             npm = shutil.which("npm")
             if not npm:
                 raise RuntimeError("npm not found on PATH. Install Node.js 20+ first.")
-            if not lock_path.is_file():
-                lock_cmd = [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]
-                lock_result = subprocess.run(
-                    lock_cmd, cwd=str(self.runtime_dir), capture_output=True, text=True,
-                    timeout=300, close_fds=True, shell=False,
-                )
-                if lock_result.returncode != 0:
-                    raise RuntimeError(f"npm lockfile generation failed:\\n{lock_result.stderr[-1500:]}")
-            proc = subprocess.run(
-                [npm, "ci", "--no-audit", "--no-fund"],
-                cwd=str(self.runtime_dir), capture_output=True, text=True,
-                timeout=900, close_fds=True, shell=False,
+
+            lockfile_present = False
+            if anchor is not None and _open_file_in_directory is not None:
+                try:
+                    with _open_file_in_directory(anchor, "package-lock.json"):
+                        lockfile_present = True
+                except FileNotFoundError:
+                    lockfile_present = False
+            else:
+                lockfile_present = lock_path.is_file()
+
+            anchored_install = bool(
+                anchor is not None
+                and _create_temporary_directory_anchor is not None
+                and _open_file_in_directory is not None
+                and _remove_tree_in_directory is not None
+                and _rename_directory_in_directory is not None
             )
-            if proc.returncode != 0:
-                raise RuntimeError(f"npm ci failed:\\n{proc.stderr[-1500:]}")
+            staging_name = None
+            staging_anchor = None
+            staging_context = None
+            staging_path: pathlib.Path
+            install_error = None
+            try:
+                if anchored_install:
+                    staging_name, staging_anchor = _create_temporary_directory_anchor(
+                        anchor, prefix=".scratch-mcp-npm-install-"
+                    )
+                    staging_path = staging_anchor.path
+                    staging_cwd_kwargs = _runtime_subprocess_cwd_kwargs(
+                        staging_path, staging_anchor
+                    )
+                    with _atomic_runtime_child_stream(
+                        staging_path, "package.json", anchor=staging_anchor
+                    ) as staging_package_stream:
+                        staging_package_stream.write(package_bytes)
+                    if lockfile_present:
+                        with _open_file_in_directory(anchor, "package-lock.json") as existing_lock:
+                            with _atomic_runtime_child_stream(
+                                staging_path, "package-lock.json", anchor=staging_anchor
+                            ) as staged_lock:
+                                shutil.copyfileobj(existing_lock, staged_lock, 1024 * 1024)
+                else:
+                    # Compatibility-only fallback for platforms without native
+                    # directory anchors. Strict mode has already failed closed
+                    # while authorizing/opening the runtime root or subprocess cwd.
+                    staging_context = tempfile.TemporaryDirectory(
+                        prefix=".scratch-mcp-npm-install-", dir=str(self.runtime_dir)
+                    )
+                    staging_path = pathlib.Path(staging_context.name)
+                    (staging_path / "package.json").write_bytes(package_bytes)
+                    if lockfile_present:
+                        shutil.copyfile(lock_path, staging_path / "package-lock.json")
+                    staging_cwd_kwargs = {"cwd": str(staging_path)}
+
+                sandbox_command = None
+                sandbox_pass_fds: tuple[int, ...] = ()
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap":
+                    if (
+                        not anchored_install
+                        or staging_anchor is None
+                        or staging_anchor.descriptor is None
+                    ):
+                        raise RuntimeError(
+                            "Bubblewrap lifecycle execution requires a retained POSIX "
+                            "staging-directory descriptor; no pathname fallback is allowed."
+                        )
+                    try:
+                        sandbox_command, sandbox_pass_fds = _build_linux_bubblewrap_command(
+                            bubblewrap_executable=bubblewrap_executable,
+                            npm_executable=npm,
+                            node_executable=node_executable,
+                            staging_descriptor=staging_anchor.descriptor,
+                        )
+                    except _ProcessSandboxError as exc:
+                        raise RuntimeError(
+                            f"Cannot configure the requested npm lifecycle sandbox: {exc}"
+                        ) from exc
+
+                if not lockfile_present:
+                    lock_cmd = [
+                        npm, "install", "--package-lock-only", "--ignore-scripts",
+                        "--no-audit", "--no-fund",
+                    ]
+                    lock_result = subprocess.run(
+                        lock_cmd, **staging_cwd_kwargs, capture_output=True, text=True,
+                        timeout=300, close_fds=True, shell=False,
+                    )
+                    if lock_result.returncode != 0:
+                        raise RuntimeError(
+                            f"npm lockfile generation failed:\n{lock_result.stderr[-1500:]}"
+                        )
+                    if anchored_install:
+                        with _open_file_in_directory(
+                            staging_anchor, "package-lock.json"
+                        ) as generated_lock:
+                            with _atomic_runtime_child_stream(
+                                self.runtime_dir, "package-lock.json", anchor=anchor
+                            ) as published_lock:
+                                shutil.copyfileobj(generated_lock, published_lock, 1024 * 1024)
+                    else:
+                        generated_lock = staging_path / "package-lock.json"
+                        with generated_lock.open("rb") as source_stream:
+                            with _atomic_runtime_child_stream(
+                                self.runtime_dir, "package-lock.json", anchor=anchor
+                            ) as published_lock:
+                                shutil.copyfileobj(source_stream, published_lock, 1024 * 1024)
+                    lockfile_present = True
+
+                # npm ci now builds the complete dependency tree away from the
+                # live runtime root. Its cwd is tied to the private staging
+                # directory; it reads the staged lockfile and writes only into
+                # the staged node_modules child.
+                npm_ci_command = [npm, "ci", "--no-audit", "--no-fund"]
+                if not allow_npm_lifecycle_scripts or npm_lifecycle_sandbox_enabled:
+                    # In bubblewrap mode, dependency acquisition remains
+                    # network-enabled but script-free. Hooks run in a separate
+                    # offline namespace after npm ci has unpacked the packages.
+                    npm_ci_command.append("--ignore-scripts")
+                proc = subprocess.run(
+                    npm_ci_command,
+                    **staging_cwd_kwargs, capture_output=True, text=True,
+                    timeout=900, close_fds=True, shell=False,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(f"npm ci failed:\n{proc.stderr[-1500:]}")
+                staged_modules = staging_path / "node_modules"
+                if not staged_modules.is_dir() or staged_modules.is_symlink():
+                    raise RuntimeError(
+                        "npm ci completed without producing an ordinary node_modules directory."
+                    )
+
+                if npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "bubblewrap":
+                    assert sandbox_command is not None
+                    lifecycle_proc = subprocess.run(
+                        sandbox_command,
+                        capture_output=True,
+                        text=True,
+                        timeout=900,
+                        close_fds=True,
+                        shell=False,
+                        pass_fds=sandbox_pass_fds,
+                    )
+                    if lifecycle_proc.returncode != 0:
+                        raise RuntimeError(
+                            "npm lifecycle scripts failed inside the Linux bubblewrap sandbox:\\n"
+                            f"{lifecycle_proc.stderr[-1500:]}"
+                        )
+                    # Report the script phase's output as the overall install summary.
+                    proc = lifecycle_proc
+                elif npm_lifecycle_sandbox_enabled and npm_lifecycle_sandbox_mode == "appcontainer":
+                    if (
+                        not anchored_install
+                        or staging_anchor is None
+                        or _open_directory_anchor is None
+                        or windows_node_path is None
+                        or windows_npm_root is None
+                        or _run_windows_appcontainer_process is None
+                    ):
+                        raise RuntimeError(
+                            "The Windows AppContainer sandbox requires retained staging "
+                            "and directory handles; no pathname fallback is allowed."
+                        )
+
+                    toolchain_anchor = _open_directory_anchor(
+                        staging_path / "toolchain",
+                        writable=True,
+                        create=True,
+                        create_mode=0o700,
+                    )
+                    try:
+                        toolchain_path = toolchain_anchor.path
+
+                        # Grant read/execute access to the exact trusted Node
+                        # runtime files in place. Avoid copying the large hosted
+                        # Node executable; the AppContainer receives no directory
+                        # listing or write access to the host toolcache.
+                        node_runtime_files = []
+                        for source in windows_node_path.parent.iterdir():
+                            try:
+                                metadata = source.lstat()
+                            except OSError as exc:
+                                raise RuntimeError(
+                                    f"Cannot inspect the Node runtime entry {source.name}."
+                                ) from exc
+                            if (
+                                stat_lib.S_ISLNK(metadata.st_mode)
+                                or getattr(metadata, "st_file_attributes", 0) & 0x400
+                            ):
+                                raise RuntimeError(
+                                    f"Refusing a reparse-point Node runtime entry: {source.name}"
+                                )
+                            if stat_lib.S_ISREG(metadata.st_mode):
+                                node_runtime_files.append(str(source))
+
+                        copied_npm_root = toolchain_path / "npm-package"
+                        copied_npm_cli = copied_npm_root / "bin" / "npm-cli.js"
+                        if (
+                            copied_npm_root.exists()
+                            or str(windows_node_path) not in node_runtime_files
+                        ):
+                            raise RuntimeError(
+                                "The AppContainer Node/npm runtime inputs are incomplete."
+                            )
+
+                        try:
+                            lifecycle_proc = _run_windows_appcontainer_process(
+                                executable=str(windows_node_path),
+                                arguments=[
+                                    str(copied_npm_cli),
+                                    "rebuild",
+                                    "--offline",
+                                    "--no-audit",
+                                    "--no-fund",
+                                ],
+                                working_directory=str(staging_path),
+                                readable_directories=[
+                                    str(staging_path),
+                                    str(windows_node_path.parent),
+                                ],
+                                writable_directories=[str(staged_modules)],
+                                readable_files=[
+                                    str(staging_path / "package.json"),
+                                    str(staging_path / "package-lock.json"),
+                                    *node_runtime_files,
+                                ],
+                                read_only_directory_copies=[
+                                    (str(windows_npm_root), str(copied_npm_root)),
+                                ],
+                                timeout=900,
+                            )
+                        except _ProcessSandboxError as exc:
+                            raise RuntimeError(
+                                "Cannot configure the requested Windows AppContainer "
+                                f"npm lifecycle sandbox: {exc}"
+                            ) from exc
+                    finally:
+                        toolchain_anchor.close()
+
+                    if lifecycle_proc.returncode != 0:
+                        raise RuntimeError(
+                            "npm lifecycle scripts failed inside the Windows AppContainer "
+                            "sandbox:\\n"
+                            f"{lifecycle_proc.stderr[-1500:]}"
+                        )
+                    # Report the AppContainer hook phase as the install summary.
+                    proc = lifecycle_proc
+
+                if anchored_install:
+                    # Retire the old tree without following a raced child link,
+                    # then publish the completed staged directory through the
+                    # retained runtime-root handle. A reparse/symlink at the
+                    # final name causes fail-closed cleanup rather than npm
+                    # writing through it.
+                    _remove_tree_in_directory(
+                        self.runtime_dir,
+                        "node_modules",
+                        anchor=anchor,
+                        missing_ok=True,
+                        close_anchor=False,
+                    )
+                    _rename_directory_in_directory(
+                        staging_anchor,
+                        "node_modules",
+                        anchor,
+                        "node_modules",
+                    )
+                else:
+                    live_modules = self.runtime_dir / "node_modules"
+                    if live_modules.is_symlink():
+                        raise _PathPolicyError(
+                            "Refusing to replace a node_modules symlink on the compatibility fallback."
+                        )
+                    if live_modules.exists():
+                        shutil.rmtree(live_modules)
+                    os.replace(str(staged_modules), str(live_modules))
+            except BaseException as exc:
+                install_error = exc
+                raise
+            finally:
+                if staging_anchor is not None:
+                    staging_anchor.close()
+                if staging_name is not None and anchor is not None:
+                    try:
+                        _remove_tree_in_directory(
+                            self.runtime_dir,
+                            staging_name,
+                            anchor=anchor,
+                            missing_ok=True,
+                            close_anchor=False,
+                        )
+                    except Exception as cleanup_error:
+                        if install_error is None:
+                            raise
+                        if hasattr(install_error, "add_note"):
+                            install_error.add_note(
+                                f"NPM installation staging cleanup also failed: {cleanup_error}"
+                            )
+                        LOG.warning(
+                            "NPM installation staging cleanup failed after installation error: %s",
+                            cleanup_error,
+                            exc_info=True,
+                        )
+                if staging_context is not None:
+                    try:
+                        staging_context.cleanup()
+                    except Exception as cleanup_error:
+                        if install_error is None:
+                            raise
+                        if hasattr(install_error, "add_note"):
+                            install_error.add_note(
+                                f"NPM compatibility staging cleanup also failed: {cleanup_error}"
+                            )
             result["npm_installed"] = True
             result["npm_summary"] = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "ok"
-            result["lockfile_present"] = lock_path.is_file()
-            result["reproducible"] = lock_path.is_file()
+            result["lockfile_present"] = lockfile_present
+            result["reproducible"] = bool(lockfile_present)
         return result
 
     def _read_stdout(self, proc: subprocess.Popen[str], lines: queue.Queue[Optional[str]]) -> None:
@@ -3836,22 +5670,51 @@ class NodeSidecarClient:
         node = shutil.which("node")
         if not node:
             raise RuntimeError("Node.js not found on PATH. Use engine='builtin' or install Node.js 20+.")
-        sidecar = self.runtime_dir / "sidecar.js"
-        if not sidecar.is_file() or not (self.runtime_dir / "node_modules").is_dir():
-            raise RuntimeError(f"Sidecar dependencies are not installed at {self.runtime_dir}. Call vm_setup_sidecar(install=True) first.")
-        self._stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
-        self._stdout_lines = queue.Queue()
-        self._proc = subprocess.Popen(
-            [node, str(sidecar)],
-            cwd=str(self.runtime_dir),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self._stderr_file,
-            text=True,
-            bufsize=1,
-            close_fds=True,
-            shell=False,
+
+        anchor = None
+        has_native_anchor = bool(
+            _open_directory_anchor is not None
+            and (
+                (_descriptor_relative_io_available is not None and _descriptor_relative_io_available())
+                or (
+                    os.name == "nt"
+                    and _native_windows_handle_io_available is not None
+                    and _native_windows_handle_io_available()
+                )
+            )
         )
+        if has_native_anchor:
+            anchor = _open_directory_anchor(self.runtime_dir, writable=False)
+        elif os.environ.get("SCRATCH_MCP_PATH_MODE", "legacy").strip().lower() == "strict":
+            raise RuntimeError(
+                "Strict workspace mode requires native no-follow directory handles for Node startup."
+            )
+        try:
+            sidecar = self._runtime_child_path("sidecar.js")
+            node_modules_path = self._runtime_child_path("node_modules")
+            if not sidecar.is_file() or not node_modules_path.is_dir():
+                raise RuntimeError(f"Sidecar dependencies are not installed at {self.runtime_dir}. Call vm_setup_sidecar(install=True) first.")
+            self._stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
+            self._stdout_lines = queue.Queue()
+            cwd_kwargs = (
+                _runtime_subprocess_cwd_kwargs(self.runtime_dir, anchor)
+                if anchor is not None
+                else {"cwd": str(self.runtime_dir)}
+            )
+            self._proc = subprocess.Popen(
+                [node, "sidecar.js"] if anchor is not None else [node, str(sidecar)],
+                **cwd_kwargs,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr_file,
+                text=True,
+                bufsize=1,
+                close_fds=True,
+                shell=False,
+            )
+        finally:
+            if anchor is not None:
+                anchor.close()
         threading.Thread(
             target=self._read_stdout, args=(self._proc, self._stdout_lines),
             name="scratch-mcp-sidecar-reader", daemon=True,
@@ -3909,24 +5772,373 @@ class NodeSidecarClient:
 
 
 # ---------------------------------------------------------------------------
-# Runtime State Singletons
-# ---------------------------------------------------------------------------
-BUILTIN_VM = BuiltinScratchVM()
-NODE_SIDECAR = NodeSidecarClient()
-ACTIVE_VM_ENGINE = "builtin"
+
+# Runtime sessions are keyed by authenticated owner and canonical project path.
+# Process-level objects remain only as CLI/self-test fallbacks. MCP tool calls
+# bind a per-owner/project session through ContextVar.
+@dataclass
+class RuntimeSession:
+    owner_scope: str
+    project_path: Optional[str]
+    builtin_vm: BuiltinScratchVM
+    node_sidecar: NodeSidecarClient
+    active_vm_engine: str = "builtin"
+    lock: Any = dc_field(default_factory=threading.RLock)
+    last_used: float = dc_field(default_factory=time.monotonic)
+
+    def close(self) -> None:
+        self.node_sidecar.close()
+
+
+def _normalize_runtime_owner_scope(owner_scope: str) -> str:
+    """Validate an internal, trusted owner scope before using it as a registry key."""
+    if not isinstance(owner_scope, str) or not owner_scope or len(owner_scope) > 512:
+        raise ValueError("Invalid internal runtime owner scope.")
+    return owner_scope
+
+
+_RUNTIME_SESSIONS_LOCK = threading.RLock()
+_RUNTIME_SESSIONS: dict[tuple[str, Optional[str]], RuntimeSession] = {}
+_ACTIVE_RUNTIME_PROJECTS: dict[str, str] = {}
+_RUNTIME_DIRS_BY_OWNER: dict[str, str] = {}
+_RUNTIME_SESSION_TTL_SECONDS = 2 * 60 * 60
+_RUNTIME_SESSION_MAXIMUM = 128
+_CURRENT_RUNTIME_SESSION: contextvars.ContextVar[Optional[RuntimeSession]] = (
+    contextvars.ContextVar("scratch_mcp_runtime_session", default=None)
+)
+
+_DEFAULT_BUILTIN_VM = BuiltinScratchVM()
+_DEFAULT_NODE_SIDECAR = NodeSidecarClient()
+_DEFAULT_ACTIVE_VM_ENGINE = "builtin"
+
+
+def _normalize_transaction_owner_scope(owner_scope: str) -> str:
+    """Validate and normalize an opaque, already-authenticated owner identifier."""
+    if not isinstance(owner_scope, str) or not owner_scope.strip():
+        raise ValueError("A non-empty authenticated owner scope is required.")
+    normalized = owner_scope.strip()
+    if len(normalized) > 512:
+        raise ValueError("Owner scope exceeds the supported length.")
+    return normalized
+
+
+def _canonical_runtime_project_path(project_path: Optional[str]) -> Optional[str]:
+    if project_path is None:
+        return None
+    authorized = ensure_file_path(project_path)
+    canonical = pathlib.Path(authorized).resolve(strict=True)
+    if not canonical.is_file():
+        raise ValueError(f"Runtime project path is not a regular file: {canonical}")
+    return os.path.normcase(str(canonical))
+
+
+def _close_runtime_sessions(sessions: list[RuntimeSession]) -> None:
+    for session in sessions:
+        try:
+            session.close()
+        except Exception:
+            LOG.warning(
+                "Could not close a retired runtime session for %s",
+                session.project_path,
+                exc_info=True,
+            )
+
+
+def _prune_runtime_sessions(*, reserve_slot: bool = False) -> None:
+    """Retire expired/overflow sessions without closing one in active use."""
+    now = time.monotonic()
+    retired: list[RuntimeSession] = []
+    with _RUNTIME_SESSIONS_LOCK:
+        maximum = _RUNTIME_SESSION_MAXIMUM - (1 if reserve_slot else 0)
+        ranked = sorted(_RUNTIME_SESSIONS.items(), key=lambda item: item[1].last_used)
+        expired_keys = [
+            key for key, session in ranked
+            if now - session.last_used > _RUNTIME_SESSION_TTL_SECONDS
+        ]
+        candidate_keys = list(expired_keys)
+        remaining_count = len(ranked) - len(expired_keys)
+        overflow = max(0, remaining_count - maximum)
+        candidate_keys.extend(
+            key for key, _session in ranked
+            if key not in expired_keys
+        )
+        retired_keys: set[tuple[str, Optional[str]]] = set()
+        for key in candidate_keys:
+            session = _RUNTIME_SESSIONS.get(key)
+            if session is None:
+                continue
+            should_retire = key in expired_keys or overflow > 0
+            if not should_retire or not session.lock.acquire(blocking=False):
+                continue
+            try:
+                if _RUNTIME_SESSIONS.get(key) is not session:
+                    continue
+                _RUNTIME_SESSIONS.pop(key, None)
+                owner, project = key
+                if _ACTIVE_RUNTIME_PROJECTS.get(owner) == project:
+                    _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+                retired.append(session)
+                retired_keys.add(key)
+                if key not in expired_keys:
+                    overflow -= 1
+            finally:
+                session.lock.release()
+            if overflow <= 0 and all(
+                candidate not in _RUNTIME_SESSIONS
+                for candidate in expired_keys
+            ):
+                break
+    _close_runtime_sessions(retired)
+
+
+def _get_runtime_session(
+    owner_scope: str,
+    project_path: Optional[str],
+) -> RuntimeSession:
+    owner = _normalize_runtime_owner_scope(owner_scope)
+    canonical_path = _canonical_runtime_project_path(project_path)
+    key = (owner, canonical_path)
+    _prune_runtime_sessions(reserve_slot=True)
+    with _RUNTIME_SESSIONS_LOCK:
+        session = _RUNTIME_SESSIONS.get(key)
+        if session is not None:
+            session.last_used = time.monotonic()
+            return session
+        runtime_dir = _RUNTIME_DIRS_BY_OWNER.get(owner)
+        session = RuntimeSession(
+            owner_scope=owner,
+            project_path=canonical_path,
+            builtin_vm=BuiltinScratchVM(),
+            node_sidecar=NodeSidecarClient(runtime_dir),
+        )
+        _RUNTIME_SESSIONS[key] = session
+        return session
+
+
+def _activate_runtime_session(session: RuntimeSession) -> None:
+    if session.project_path is None:
+        raise RuntimeError("A runtime setup session cannot become the active project session.")
+    with _RUNTIME_SESSIONS_LOCK:
+        key = (session.owner_scope, session.project_path)
+        if _RUNTIME_SESSIONS.get(key) is not session:
+            raise RuntimeError("Runtime session is no longer registered.")
+        _ACTIVE_RUNTIME_PROJECTS[session.owner_scope] = session.project_path
+        session.last_used = time.monotonic()
+
+
+def _get_active_runtime_session(owner_scope: str) -> RuntimeSession:
+    owner = _normalize_runtime_owner_scope(owner_scope)
+    _prune_runtime_sessions()
+    with _RUNTIME_SESSIONS_LOCK:
+        project_path = _ACTIVE_RUNTIME_PROJECTS.get(owner)
+        session = _RUNTIME_SESSIONS.get((owner, project_path)) if project_path else None
+        if session is None:
+            raise RuntimeError(
+                "No VM project is active for this client. Call vm_load before using VM controls."
+            )
+        session.last_used = time.monotonic()
+        return session
+
+
+def _get_optional_active_runtime_session(owner_scope: str) -> Optional[RuntimeSession]:
+    try:
+        return _get_active_runtime_session(owner_scope)
+    except RuntimeError:
+        return None
+
+
+def _discard_runtime_session(
+    owner_scope: str,
+    project_path: Optional[str],
+) -> None:
+    """Close and remove one session; safe to call repeatedly, including after project deletion."""
+    owner = _normalize_transaction_owner_scope(owner_scope)
+    canonical_path = (
+        None if project_path is None
+        else os.path.normcase(str(pathlib.Path(project_path).resolve()))
+    )
+    key = (owner, canonical_path)
+    with _RUNTIME_SESSIONS_LOCK:
+        session = _RUNTIME_SESSIONS.get(key)
+        if session is None or not session.lock.acquire(blocking=False):
+            return
+        _RUNTIME_SESSIONS.pop(key, None)
+        if _ACTIVE_RUNTIME_PROJECTS.get(owner) == canonical_path:
+            _ACTIVE_RUNTIME_PROJECTS.pop(owner, None)
+        if canonical_path is None and not any(
+            existing_owner == owner
+            for existing_owner, _ in _RUNTIME_SESSIONS
+        ):
+            _RUNTIME_DIRS_BY_OWNER.pop(owner, None)
+    try:
+        _close_runtime_sessions([session])
+    finally:
+        session.lock.release()
+
+
+def _close_all_runtime_sessions() -> None:
+    """Close every owner/project sidecar during server shutdown."""
+    with _RUNTIME_SESSIONS_LOCK:
+        sessions = list(_RUNTIME_SESSIONS.values())
+        _RUNTIME_SESSIONS.clear()
+        _ACTIVE_RUNTIME_PROJECTS.clear()
+        _RUNTIME_DIRS_BY_OWNER.clear()
+    for session in sessions:
+        with session.lock:
+            _close_runtime_sessions([session])
+
+
+@contextlib.contextmanager
+def _bind_runtime_session(session: RuntimeSession):
+    token = _CURRENT_RUNTIME_SESSION.set(session)
+    try:
+        with session.lock:
+            key = (session.owner_scope, session.project_path)
+            with _RUNTIME_SESSIONS_LOCK:
+                if _RUNTIME_SESSIONS.get(key) is not session:
+                    raise RuntimeError(
+                        "Runtime session has been retired or replaced."
+                    )
+                session.last_used = time.monotonic()
+            yield session
+    finally:
+        _CURRENT_RUNTIME_SESSION.reset(token)
+
+
+@contextlib.contextmanager
+def _runtime_session_context(
+    context: Any,
+    *,
+    project_path: Optional[str] = None,
+    activate: bool = False,
+    setup_session: bool = False,
+    transport: Optional[str] = None,
+):
+    """Bind a request to its active project, a named project, or setup session."""
+    owner = _request_owner_scope(context, transport=transport)
+    if setup_session:
+        if project_path is not None:
+            raise ValueError("A setup runtime session cannot be bound to a project path.")
+        session = _get_runtime_session(owner, None)
+    elif project_path is None:
+        session = _get_active_runtime_session(owner)
+    else:
+        session = _get_runtime_session(owner, project_path)
+    with _bind_runtime_session(session):
+        yield session
+        if activate:
+            # Publish the active project only after the VM load/setup body
+            # completes successfully. A failed load leaves the previous
+            # active session untouched.
+            _activate_runtime_session(session)
+
+
+@contextlib.contextmanager
+def _project_edit_runtime_context(
+    context: Any,
+    *,
+    path: Optional[str],
+    transaction_id: Optional[str],
+    transport: Optional[str] = None,
+):
+    owner = _request_owner_scope(context, transport=transport)
+    project_path = path
+    if project_path is None:
+        if not transaction_id:
+            raise ValueError("A project path or transaction ID is required.")
+        transaction = _edit_get(transaction_id, owner_scope=owner)
+        project_path = transaction["original_path"]
+    with _runtime_session_context(
+        context, project_path=project_path, transport=transport
+    ):
+        yield
+
+
+def _current_runtime_session() -> Optional[RuntimeSession]:
+    return _CURRENT_RUNTIME_SESSION.get()
+
+
+def _current_active_vm_engine() -> str:
+    session = _current_runtime_session()
+    return session.active_vm_engine if session is not None else _DEFAULT_ACTIVE_VM_ENGINE
+
+
+def _set_active_vm_engine(engine: str) -> None:
+    global _DEFAULT_ACTIVE_VM_ENGINE
+    session = _current_runtime_session()
+    if session is not None:
+        session.active_vm_engine = str(engine)
+    else:
+        _DEFAULT_ACTIVE_VM_ENGINE = str(engine)
+
+
+class _RuntimeComponentProxy:
+    __slots__ = ("_component_name", "_fallback")
+
+    def __init__(self, component_name: str, fallback: Any) -> None:
+        object.__setattr__(self, "_component_name", component_name)
+        object.__setattr__(self, "_fallback", fallback)
+
+    def _target(self) -> Any:
+        session = _current_runtime_session()
+        if session is not None:
+            return getattr(session, self._component_name)
+        return self._fallback
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_component_name", "_fallback"):
+            object.__setattr__(self, name, value)
+            return
+        setattr(self._target(), name, value)
+
+    def __repr__(self) -> str:
+        return repr(self._target())
+
+
+class _ActiveVMEngineProxy:
+    def __str__(self) -> str:
+        return _current_active_vm_engine()
+
+    def __repr__(self) -> str:
+        return repr(_current_active_vm_engine())
+
+    def __eq__(self, other: Any) -> bool:
+        return _current_active_vm_engine() == other
+
+    def __ne__(self, other: Any) -> bool:
+        return _current_active_vm_engine() != other
+
+    def __format__(self, spec: str) -> str:
+        return format(_current_active_vm_engine(), spec)
+
+
+# Compatibility names route through the request-local runtime binding.
+BUILTIN_VM = _RuntimeComponentProxy("builtin_vm", _DEFAULT_BUILTIN_VM)
+NODE_SIDECAR = _RuntimeComponentProxy("node_sidecar", _DEFAULT_NODE_SIDECAR)
+ACTIVE_VM_ENGINE = _ActiveVMEngineProxy()
+
 
 
 # ---------------------------------------------------------------------------
 # Core Tool Implementation Functions (shared by MCP tools & --self-test)
 # ---------------------------------------------------------------------------
-def _impl_server_status() -> dict[str, Any]:
+def _impl_server_status(runtime_session: Optional[RuntimeSession] = None) -> dict[str, Any]:
     return {
         "server": SERVER_NAME,
         "version": SERVER_VERSION,
         "mode": "standalone-single-file",
-        "active_vm_engine": ACTIVE_VM_ENGINE,
+        "active_vm_engine": (
+            runtime_session.active_vm_engine
+            if runtime_session is not None else _current_active_vm_engine()
+        ),
         "node_available": shutil.which("node") is not None,
-        "node_sidecar_ready": NODE_SIDECAR.is_ready(),
+        "node_sidecar_ready": (
+            runtime_session.node_sidecar.is_ready()
+            if runtime_session is not None else _DEFAULT_NODE_SIDECAR.is_ready()
+        ),
         "goboscript_available": shutil.which("goboscript") is not None,
         "sb2gs_available": shutil.which("sb2gs") is not None,
         "security_modules_available": _V5_SECURITY_AVAILABLE,
@@ -4197,8 +6409,8 @@ def _impl_project_report_export(
     built = _build_project_report(path, data, assets, export_format=fmt, include_code=include_code, embed_thumbnails=embed_thumbnails)
     if output_path:
         dest = ensure_file_path(output_path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(built["content"], encoding="utf-8")
+        with _atomic_output_stream(dest) as output_stream:
+            output_stream.write(built["content"].encode("utf-8"))
         return {"format": fmt, "output_path": str(dest), "chars": len(built["content"])}
     return {"format": fmt, "content": built["content"], "chars": len(built["content"])}
 
@@ -4240,21 +6452,118 @@ def _impl_project_diff(path_a: str, path_b: str, output_format: str = "json") ->
     return json.dumps({"file_a": pathlib.Path(pa).name, "file_b": pathlib.Path(pb).name, "summary": summary, "differences": diffs}, indent=2, ensure_ascii=False)
 
 
+def _validate_project_filename_pattern(pattern: str) -> None:
+    """Keep folder-scan globs within one directory entry name."""
+    if (
+        not isinstance(pattern, str)
+        or not pattern
+        or "\x00" in pattern
+        or pattern in {".", ".."}
+        or "/" in pattern
+        or "\\" in pattern
+        or pathlib.Path(pattern).is_absolute()
+        or pathlib.PureWindowsPath(pattern).is_absolute()
+        or pathlib.PureWindowsPath(pattern).drive
+    ):
+        raise ValueError(
+            "pattern must be a filename-only glob (for example '*.sb3'); "
+            "use recursive=True to include subdirectories."
+        )
+
+
+def _path_is_link_or_junction(path: pathlib.Path) -> bool:
+    """Return true for filesystem redirections without following them.
+
+    Inspect lstat metadata first so Windows name-surrogate reparse points
+    (including junctions) are detected on Python versions before 3.12, which
+    do not expose Path.is_junction().
+    """
+    try:
+        metadata = path.lstat()
+        if stat_lib.S_ISLNK(metadata.st_mode):
+            return True
+        reparse_attribute = getattr(stat_lib, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        if getattr(metadata, "st_file_attributes", 0) & reparse_attribute:
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(is_junction and is_junction())
+    except OSError:
+        return True
+
+
+def _collect_project_files(
+    root: pathlib.Path,
+    pattern: str,
+    recursive: bool,
+) -> dict[str, pathlib.Path]:
+    """Collect regular project files without traversing or returning escapes.
+
+    The scanner deliberately treats the selected folder as a boundary even in
+    legacy/warn modes. Directory symlinks and Windows junctions are never
+    descended; matching file paths are independently authorized before any
+    file-type check or later project read.
+    """
+    _validate_project_filename_pattern(pattern)
+    authorized_root = ensure_file_path(str(root))
+    if not authorized_root.is_dir():
+        raise ValueError(f"Folder not found: {authorized_root}")
+
+    collected: dict[str, pathlib.Path] = {}
+    for current, dirnames, filenames in os.walk(
+        authorized_root, topdown=True, followlinks=False
+    ):
+        current_path = pathlib.Path(current)
+        try:
+            current_authorized = ensure_file_path(str(current_path))
+            current_authorized.relative_to(authorized_root)
+            if not current_authorized.is_dir():
+                dirnames[:] = []
+                continue
+        except (OSError, RuntimeError, ValueError):
+            dirnames[:] = []
+            continue
+
+        if recursive:
+            safe_directories = []
+            for name in sorted(dirnames):
+                candidate_dir = current_path / name
+                if _path_is_link_or_junction(candidate_dir):
+                    continue
+                try:
+                    authorized_dir = ensure_file_path(str(candidate_dir))
+                    authorized_dir.relative_to(authorized_root)
+                    if authorized_dir.is_dir():
+                        safe_directories.append(name)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+            dirnames[:] = safe_directories
+        else:
+            dirnames[:] = []
+
+        for name in sorted(filenames):
+            if not fnmatch.fnmatchcase(name, pattern):
+                continue
+            candidate = current_path / name
+            if _path_is_link_or_junction(candidate):
+                continue
+            try:
+                authorized_file = ensure_file_path(str(candidate))
+                relative = authorized_file.relative_to(authorized_root)
+                if authorized_file.is_file():
+                    collected[str(candidate.relative_to(authorized_root))] = authorized_file
+            except (OSError, RuntimeError, ValueError):
+                continue
+
+    return dict(sorted(collected.items()))
+
+
 def _impl_project_diff_batch(folder_a: str, folder_b: str, pattern: str = "*.sb3", recursive: bool = False) -> dict[str, Any]:
     da, db = ensure_file_path(folder_a), ensure_file_path(folder_b)
     if not da.is_dir() or not db.is_dir():
         raise ValueError("Both folder_a and folder_b must be existing directories.")
 
-    def _collect(root: pathlib.Path) -> dict[str, pathlib.Path]:
-        pat = str(root / "**" / pattern) if recursive else str(root / pattern)
-        out: dict[str, pathlib.Path] = {}
-        for f in sorted(glob.glob(pat, recursive=recursive)):
-            fp = pathlib.Path(f)
-            if fp.is_file():
-                out[str(fp.relative_to(root))] = fp
-        return out
-
-    map_a, map_b = _collect(da), _collect(db)
+    map_a = _collect_project_files(da, pattern, recursive)
+    map_b = _collect_project_files(db, pattern, recursive)
     results = []
     for rel in sorted(set(map_a) | set(map_b)):
         if rel not in map_a:
@@ -4344,8 +6653,7 @@ def _legacy_impl_project_similarity(
     root = ensure_file_path(folder)
     if not root.is_dir():
         raise ValueError(f"Folder not found: {root}")
-    pat = str(root / "**" / pattern) if recursive else str(root / pattern)
-    files = [pathlib.Path(f) for f in sorted(glob.glob(pat, recursive=recursive)) if pathlib.Path(f).is_file()]
+    files = _collect_project_files(root, pattern, recursive)
 
     excl_hashes: set[str] = set()
     excl_texts: list[str] = []
@@ -4364,8 +6672,7 @@ def _legacy_impl_project_similarity(
 
     fps: list[tuple[str, list[tuple[str, int]], set[str]]] = []
     load_errors: dict[str, str] = {}
-    for fp in files:
-        rel = str(fp.relative_to(root))
+    for rel, fp in files.items():
         try:
             raw, _ = ProjectStore.load(str(fp))
             proj = _extract_diff_project(raw)
@@ -4474,12 +6781,7 @@ def _impl_project_similarity(
     root = ensure_file_path(folder)
     if not root.is_dir():
         raise ValueError(f"Folder not found: {root}")
-    pattern_path = str(root / "**" / pattern) if recursive else str(root / pattern)
-    files = [
-        pathlib.Path(file_path)
-        for file_path in sorted(glob.glob(pattern_path, recursive=recursive))
-        if pathlib.Path(file_path).is_file()
-    ]
+    files = _collect_project_files(root, pattern, recursive)
 
     exclusions = _v5_similarity.EMPTY_TEMPLATE_EXCLUSIONS
     if exclude_template:
@@ -4489,8 +6791,7 @@ def _impl_project_similarity(
 
     fingerprints = []
     load_errors: dict[str, str] = {}
-    for file_path in files:
-        relative_name = str(file_path.relative_to(root))
+    for relative_name, file_path in files.items():
         try:
             raw_project, _ = ProjectStore.load(str(file_path))
             extracted_project = _extract_diff_project(raw_project)
@@ -5741,7 +8042,8 @@ def _impl_costume_manage(
             fmt = "svg"
         elif source_file:
             sf = ensure_file_path(source_file)
-            blob = sf.read_bytes()
+            with _authorized_input_stream(sf) as source_stream:
+                blob = source_stream.read()
             fmt = (data_format or sf.suffix.lstrip(".")).lower()
         elif source_base64:
             blob = base64.b64decode(source_base64)
@@ -5836,7 +8138,8 @@ def _impl_sound_manage(
             raise ValueError("'name' required.")
         if source_file:
             sf = ensure_file_path(source_file)
-            blob = sf.read_bytes()
+            with _authorized_input_stream(sf) as source_stream:
+                blob = source_stream.read()
             fmt = (data_format or sf.suffix.lstrip(".")).lower()
         elif source_base64:
             blob = base64.b64decode(source_base64)
@@ -5899,7 +8202,8 @@ def _impl_font_manage(
             raise ValueError("'name' required.")
         if source_file:
             sf = ensure_file_path(source_file)
-            blob = sf.read_bytes()
+            with _authorized_input_stream(sf) as source_stream:
+                blob = source_stream.read()
             fmt = (data_format or sf.suffix.lstrip(".")).lower()
         elif source_base64:
             blob = base64.b64decode(source_base64)
@@ -5939,11 +8243,14 @@ def _impl_extension_manage(
             raise ValueError("'extension_id' required.")
         if extension_url:
             if not allow_unsandboxed:
-                raise ValueError("Custom URL extensions execute arbitrary JS in TurboWarp/PenguinMod. Pass allow_unsandboxed=True to explicitly register it.")
-            if _validate_extension_url is not None:
-                extension_url = _validate_extension_url(extension_url)
-            elif not extension_url.startswith(("https://", "http://", "data:")):
-                raise ValueError("extension_url must start with https://, http://, or data:.")
+                raise ValueError(
+                    "Custom URL extensions execute arbitrary JavaScript. "
+                    "Pass allow_unsandboxed=True to express intent, and configure "
+                    "the exact URL in the host-owned SCRATCH_MCP_TRUSTED_EXTENSION_URLS policy."
+                )
+            if _require_trusted_extension_url is None:
+                raise PermissionError("Custom extension registration requires the v5 host trust policy.")
+            extension_url = _require_trusted_extension_url(extension_url)
             urls[extension_id] = extension_url
         if extension_id not in exts:
             exts.append(extension_id)
@@ -6030,11 +8337,13 @@ def _impl_goboscript_bridge(action: str, path: Optional[str] = None, out_dir: Op
             raise RuntimeError("sb2gs CLI not found on PATH.")
         if not path:
             raise ValueError("'path' (.sb3 file) required.")
-        cmd = [sb2gs, str(ensure_file_path(path))]
+        source_path = ensure_file_path(path)
+        cmd = [sb2gs, str(source_path)]
         if out_dir:
             cmd.extend(["-o", str(ensure_file_path(out_dir))])
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=300, close_fds=True, shell=False,
+            cmd, cwd=str(source_path.parent), capture_output=True, text=True,
+            timeout=300, close_fds=True, shell=False,
         )
         return {"ok": proc.returncode == 0, "stdout": proc.stdout, "stderr": proc.stderr}
     raise ValueError(f"Unknown goboscript action: {action}")
@@ -6224,8 +8533,8 @@ def _impl_stage_render_svg(
         source = str(ensure_file_path(path))
     if output_svg:
         out = ensure_file_path(output_svg)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(svg, encoding="utf-8")
+        with _atomic_output_stream(out) as output_stream:
+            output_stream.write(svg.encode("utf-8"))
         return {"source": source, "output_svg": str(out), "bytes": len(svg.encode("utf-8"))}
     return {"source": source, "svg": svg, "bytes": len(svg.encode("utf-8"))}
 
@@ -6625,22 +8934,29 @@ def _impl_checkpoint_manage(
 ) -> dict[str, Any]:
     """List, create, diff, restore, or prune snapshots inside .scratch_mcp_backups/."""
     p = ensure_file_path(path)
-    bdir = p.parent / BACKUP_DIR_NAME
+    bdir = ensure_file_path(str(p.parent / BACKUP_DIR_NAME))
     bdir.mkdir(parents=True, exist_ok=True)
-    files = sorted(
-        (f for f in bdir.iterdir() if f.is_file() and f.name.startswith(f"{p.stem}.") and f.suffix == p.suffix),
-        key=lambda f: f.stat().st_mtime_ns,
-        reverse=True,
-    )
+    files: list[pathlib.Path] = []
+    for entry in bdir.iterdir():
+        if not entry.name.startswith(f"{p.stem}.") or entry.suffix != p.suffix:
+            continue
+        if _path_is_link_or_junction(entry):
+            continue
+        try:
+            authorized_entry = ensure_file_path(str(entry))
+            authorized_entry.relative_to(bdir)
+            if authorized_entry.is_file():
+                files.append(authorized_entry)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    files.sort(key=lambda entry: entry.stat().st_mtime_ns, reverse=True)
     if action == "list":
         return {"backup_dir": str(bdir), "checkpoints": [{"name": f.name, "size_bytes": f.stat().st_size, "path": str(f)} for f in files]}
     if action == "create":
         if not p.is_file():
             raise FileNotFoundError(f"Project file not found: {p}")
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         safe_lbl = re.sub(r"[^A-Za-z0-9_-]", "", label or "manual")[:32] or "manual"
-        dest = bdir / f"{p.stem}.{stamp}.{safe_lbl}{p.suffix}"
-        shutil.copy2(p, dest)
+        dest = _create_project_backup(p, bdir, label=safe_lbl)
         return {"created": str(dest), "name": dest.name}
     if action == "prune":
         to_delete = files[max(0, int(keep_latest)):]
@@ -6685,8 +9001,8 @@ def _impl_asset_extract(
         raise ValueError(f"Asset blob '{md5ext}' missing from archive.")
     if output_file:
         out = ensure_file_path(output_file)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(blob)
+        with _atomic_output_stream(out) as output_stream:
+            output_stream.write(blob)
         return {"output_file": str(out), "md5ext": md5ext, "size_bytes": len(blob)}
     return {
         "name": name, "md5ext": md5ext, "dataFormat": entry.get("dataFormat"),
@@ -6765,8 +9081,8 @@ def _impl_sound_generate_tone(
     res: dict[str, Any] = {"sample_rate": sr, "sample_count": n_samples, "duration": dur, "bytes": len(wav_bytes)}
     if output_wav:
         out = ensure_file_path(output_wav)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(wav_bytes)
+        with _atomic_output_stream(out) as output_stream:
+            output_stream.write(wav_bytes)
         res["output_wav"] = str(out)
     if add_to_project:
         if not target:
@@ -6781,9 +9097,8 @@ def _impl_sound_generate_tone(
 
 def _impl_vm_run_test(path: str, steps: list[dict[str, Any]], engine: str = "builtin") -> dict[str, Any]:
     """Execute a declarative action + assertion test suite against an .sb3/.pmp project."""
-    global ACTIVE_VM_ENGINE
     use_engine = "turbowarp" if (engine == "auto" and NODE_SIDECAR.is_ready()) else ("builtin" if engine == "auto" else engine)
-    ACTIVE_VM_ENGINE = use_engine
+    _set_active_vm_engine(use_engine)
     if use_engine == "builtin":
         BUILTIN_VM.load(path)
     else:
@@ -7514,6 +9829,61 @@ def _invalidate_project_cache(path: str) -> None:
 
 _EDIT_SESSIONS: dict[str, dict[str, Any]] = {}
 _EDIT_SESSIONS_LOCK = threading.RLock()
+_STDIO_OWNER_SCOPE = "stdio:" + uuid.uuid4().hex
+
+
+def _get_authenticated_mcp_access_token() -> Any:
+    """Return the SDK-verified OAuth token for this request, never client metadata."""
+    try:
+        from mcp.server.auth.middleware.auth_context import get_access_token
+    except ImportError:
+        return None
+    try:
+        return get_access_token()
+    except LookupError:
+        return None
+
+
+def _request_owner_scope(ctx: Any, transport: Optional[str] = None) -> str:
+    """Resolve a stable owner from trusted authentication, or this stdio process.
+
+    HTTP headers and MCP _meta are caller-controlled and are never treated as
+    identity. Streamable HTTP transactions require an SDK-verified OAuth token.
+    Stdio has exactly one connection per process, so a random process scope is
+    the appropriate boundary for that transport.
+    """
+    selected_transport = transport
+    if selected_transport is None:
+        selected_transport = "stdio" if getattr(ctx, "headers", None) is None else "streamable-http"
+    if selected_transport == "stdio":
+        return _STDIO_OWNER_SCOPE
+    if selected_transport != "streamable-http":
+        raise ValueError(f"Unsupported MCP transport for transaction ownership: {selected_transport}")
+
+    token = _get_authenticated_mcp_access_token()
+    if token is None:
+        raise PermissionError(
+            "HTTP project transactions require an authenticated OAuth access token; "
+            "caller-supplied client identifiers are not trusted."
+        )
+    claims = getattr(token, "claims", None) or {}
+    issuer = claims.get("iss") if isinstance(claims, dict) else None
+    subject = getattr(token, "subject", None) or (claims.get("sub") if isinstance(claims, dict) else None)
+    resource = getattr(token, "resource", None)
+    client_id = getattr(token, "client_id", None)
+    if not all(isinstance(value, str) and value.strip() for value in (issuer, subject, resource)):
+        raise PermissionError("The authenticated OAuth token must identify its issuer, subject, and resource.")
+    identity = {
+        "issuer": issuer.strip(),
+        "subject": subject.strip(),
+        "resource": resource.strip(),
+        "client_id": client_id.strip() if isinstance(client_id, str) else "",
+    }
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return "oauth:" + digest
+
 _EDIT_SESSION_TTL_SECONDS = 2 * 60 * 60
 _PROJECT_NOTES_LOCK = threading.RLock()
 _PROJECT_NOTES_MAX_ITEMS = 200
@@ -7525,7 +9895,7 @@ def _project_notes_path(path: str) -> pathlib.Path:
     project = ensure_file_path(path)
     if not project.is_file():
         raise FileNotFoundError(project)
-    return project.with_name(project.name + ".scratch-mcp-notes.json")
+    return ensure_file_path(str(project.with_name(project.name + ".scratch-mcp-notes.json")))
 
 
 def _impl_project_notes(
@@ -7543,15 +9913,19 @@ def _impl_project_notes(
     st = project.stat()
     signature = {"size_bytes": int(st.st_size), "modified_ns": int(st.st_mtime_ns)}
     with _PROJECT_NOTES_LOCK:
-        if notes_path.exists():
-            try:
-                store = json.loads(notes_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise ValueError(f"Project notes file is invalid or unreadable: {notes_path}") from exc
-            if not isinstance(store, dict) or not isinstance(store.get("notes", {}), dict):
-                raise ValueError("Project notes file does not match the expected schema.")
-        else:
+        try:
+            with _authorized_input_stream(notes_path) as notes_stream:
+                store = json.loads(notes_stream.read().decode("utf-8"))
+        except FileNotFoundError:
             store = {"schema": _PROJECT_NOTES_SCHEMA, "project": project.name, "source_signature": signature, "notes": {}}
+        except PermissionError:
+            # Preserve authorization failures instead of disguising a denied path
+            # as an invalid notes document.
+            raise
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Project notes file is invalid or unreadable: {notes_path}") from exc
+        if not isinstance(store, dict) or not isinstance(store.get("notes", {}), dict):
+            raise ValueError("Project notes file does not match the expected schema.")
         notes = store.setdefault("notes", {})
         stale = store.get("source_signature") != signature
 
@@ -7563,19 +9937,8 @@ def _impl_project_notes(
             blob = json.dumps(store, ensure_ascii=False, indent=2).encode("utf-8")
             if len(blob) > 2_000_000:
                 raise ValueError("Project notes would exceed the 2 MB total safety limit.")
-            fd, tmp_name = tempfile.mkstemp(prefix=notes_path.name + ".", suffix=".tmp", dir=str(notes_path.parent))
-            try:
-                with os.fdopen(fd, "wb") as out:
-                    out.write(blob)
-                    out.flush()
-                    os.fsync(out.fileno())
-                os.replace(tmp_name, notes_path)
-            except Exception:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+            with _atomic_output_stream(notes_path) as out:
+                out.write(blob)
 
         if action == "set":
             if not key or not str(key).strip() or len(str(key)) > 120:
@@ -7614,7 +9977,7 @@ def _project_fingerprint(path: str) -> str:
     """Streaming SHA-256 fingerprint used for optimistic edit concurrency."""
     p = ensure_file_path(path)
     h = hashlib.sha256()
-    with p.open("rb") as f:
+    with _authorized_input_stream(p) as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -7623,47 +9986,46 @@ def _project_fingerprint(path: str) -> str:
 def _load_project_json_cached(path: str) -> tuple[dict[str, Any], dict[str, Any], tuple[str, int, int]]:
     """Load only project.json and ZIP metadata; do not decompress costume/audio assets."""
     p = ensure_file_path(path)
-    if not p.is_file():
-        raise FileNotFoundError(f"Project file not found: {p}")
-    st = p.stat()
-    key = (str(p.resolve()), int(st.st_size), int(st.st_mtime_ns))
-    with _PROJECT_READ_CACHE_LOCK:
-        cached = _PROJECT_READ_CACHE.get(key)
-        if cached is not None:
-            _PROJECT_READ_CACHE.move_to_end(key)
-            return cached["data"], cached["archive"], key
-    with zipfile.ZipFile(p, "r") as zf:
-        infos = zf.infolist()
-        if _validate_archive_infos is not None:
-            archive_stats = _validate_archive_infos(infos)
-            total_uncompressed = archive_stats["uncompressed_bytes"]
-        else:
-            total_uncompressed = sum(x.file_size for x in infos)
-            if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                raise ValueError(f"Archive expands to {total_uncompressed:,} bytes (limit {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,}).")
-        if _require_unique_archive_member is not None:
-            project_info = _require_unique_archive_member(infos, "project.json")
-        else:
-            project_info = next((x for x in infos if x.filename == "project.json"), None)
-            if project_info is None:
-                raise ValueError(f"'{p.name}' has no project.json.")
-        if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
-            raise ValueError("project.json exceeds the configured safety limit.")
-        raw = zf.read(project_info)
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Invalid project.json: {exc}") from exc
-        if not isinstance(data, dict) or not isinstance(data.get("targets"), list):
-            raise ValueError("project.json is missing a valid targets list.")
-        archive = {
-            "file_size": int(st.st_size),
-            "project_json_bytes": len(raw),
-            "uncompressed_bytes": total_uncompressed,
-            "archive_entries": len(infos),
-            "asset_entries": sum(1 for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
-            "asset_bytes": sum(x.file_size for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
-        }
+    with _authorized_input_stream(p) as project_stream:
+        st = os.fstat(project_stream.fileno())
+        key = (str(p), int(st.st_size), int(st.st_mtime_ns))
+        with _PROJECT_READ_CACHE_LOCK:
+            cached = _PROJECT_READ_CACHE.get(key)
+            if cached is not None:
+                _PROJECT_READ_CACHE.move_to_end(key)
+                return cached["data"], cached["archive"], key
+        with zipfile.ZipFile(project_stream, "r") as zf:
+            infos = zf.infolist()
+            if _validate_archive_infos is not None:
+                archive_stats = _validate_archive_infos(infos)
+                total_uncompressed = archive_stats["uncompressed_bytes"]
+            else:
+                total_uncompressed = sum(x.file_size for x in infos)
+                if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                    raise ValueError(f"Archive expands to {total_uncompressed:,} bytes (limit {MAX_ARCHIVE_UNCOMPRESSED_BYTES:,}).")
+            if _require_unique_archive_member is not None:
+                project_info = _require_unique_archive_member(infos, "project.json")
+            else:
+                project_info = next((x for x in infos if x.filename == "project.json"), None)
+                if project_info is None:
+                    raise ValueError(f"'{p.name}' has no project.json.")
+            if project_info.file_size > SCRATCH_JSON_LIMIT_BYTES:
+                raise ValueError("project.json exceeds the configured safety limit.")
+            raw = zf.read(project_info)
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Invalid project.json: {exc}") from exc
+            if not isinstance(data, dict) or not isinstance(data.get("targets"), list):
+                raise ValueError("project.json is missing a valid targets list.")
+            archive = {
+                "file_size": int(st.st_size),
+                "project_json_bytes": len(raw),
+                "uncompressed_bytes": total_uncompressed,
+                "archive_entries": len(infos),
+                "asset_entries": sum(1 for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
+                "asset_bytes": sum(x.file_size for x in infos if x.filename != "project.json" and not x.filename.endswith("/")),
+            }
     # Parsed Python objects and their semantic index are substantially larger
     # than source JSON; use a conservative multiplier for the cache weight.
     cache_weight = len(raw) * 4
@@ -7675,7 +10037,6 @@ def _load_project_json_cached(path: str) -> tuple[dict[str, Any], dict[str, Any]
             while len(_PROJECT_READ_CACHE) > _PROJECT_READ_CACHE_MAX or sum(int(v.get("cache_weight", 0)) for v in _PROJECT_READ_CACHE.values()) > _PROJECT_READ_CACHE_MAX_WEIGHT:
                 _PROJECT_READ_CACHE.popitem(last=False)
     return data, archive, key
-
 
 def _project_cache_entry(key: tuple[str, int, int]) -> Optional[dict[str, Any]]:
     with _PROJECT_READ_CACHE_LOCK:
@@ -8161,26 +10522,56 @@ def _impl_project_test_plan(path: str, max_scripts: int = 100) -> dict[str, Any]
 
 
 def _edit_cleanup(session: dict[str, Any]) -> None:
-    try:
-        shutil.rmtree(session.get("work_dir", ""), ignore_errors=True)
-    except Exception:
-        pass
+    raw_work_dir = session.get("work_dir")
+    if not raw_work_dir:
+        return
+    if _remove_tree_in_directory is None:
+        raise RuntimeError(
+            "Safe recursive transaction cleanup is unavailable; refusing pathname-based deletion."
+        )
+    work_dir = pathlib.Path(raw_work_dir)
+    _remove_tree_in_directory(
+        work_dir.parent,
+        work_dir.name,
+        anchor=session.get("work_dir_anchor"),
+        missing_ok=True,
+    )
 
 
 def _edit_prune_expired() -> None:
     now = time.time()
     with _EDIT_SESSIONS_LOCK:
-        expired = [k for k, v in _EDIT_SESSIONS.items() if now - v.get("updated", now) > _EDIT_SESSION_TTL_SECONDS]
+        expired = [
+            key for key, session in _EDIT_SESSIONS.items()
+            if now - session.get("updated", now) > _EDIT_SESSION_TTL_SECONDS
+        ]
         for key in expired:
-            _edit_cleanup(_EDIT_SESSIONS.pop(key))
+            session = _EDIT_SESSIONS.get(key)
+            if session is None:
+                continue
+            try:
+                _edit_cleanup(session)
+            except Exception as exc:
+                session["cleanup_error"] = str(exc)
+                LOG.warning(
+                    "Expired transaction %s could not be cleaned; retaining it for retry: %s",
+                    key, exc, exc_info=True,
+                )
+                continue
+            _EDIT_SESSIONS.pop(key, None)
 
 
-def _edit_get(transaction_id: str) -> dict[str, Any]:
+def _edit_get(transaction_id: str, owner_scope: str = "local") -> dict[str, Any]:
     _edit_prune_expired()
     with _EDIT_SESSIONS_LOCK:
         session = _EDIT_SESSIONS.get(transaction_id)
-        if session is None:
+        if session is None or session.get("owner_scope", "local") != owner_scope:
+            # Do not disclose whether a different authenticated owner has this ID.
             raise ValueError("Unknown or expired transaction_id. Start with project_edit(action='begin').")
+        if session.get("cleanup_error") or session.get("finalized"):
+            raise RuntimeError(
+                "This transaction is finalized or expired and its staging cleanup is still pending; cleanup will be retried during subsequent requests."
+            )
         session["updated"] = time.time()
         return session
 
@@ -8216,8 +10607,8 @@ def _edit_apply_one(staged_path: str, action: dict[str, Any]) -> dict[str, Any]:
     if op == "runtime_config":
         return _impl_runtime_config(staged_path, **params)
     if op == "extension_manage":
-        if params.get("allow_unsandboxed") and not params.get("approved_by_user"):
-            raise ValueError("Unsandboxed extensions require approved_by_user=true in the action params.")
+        # Legacy field retained for input compatibility only; a model-supplied
+        # approved_by_user boolean is not an authorization decision.
         params.pop("approved_by_user", None)
         return _impl_extension_manage(staged_path, **params)
     raise ValueError(f"Unsupported transactional edit op '{op}'. Allowed: rename, block_patch, target_manage, state_manage, comment_manage, blocks_layout, autofix, custom_block_add, costume_manage, sound_manage, costume_svg_edit, sound_wav_process, runtime_config, extension_manage.")
@@ -8255,6 +10646,7 @@ def _impl_project_edit_impl(
     engine: str = "builtin",
     detail: str = "compact",
     commit: bool = False,
+    owner_scope: str = "local",
 ) -> dict[str, Any]:
     """Transactional edit API: begin, apply many edits, preview, commit, rollback, or one-call plan."""
     action = action.lower()
@@ -8264,23 +10656,23 @@ def _impl_project_edit_impl(
             raise ValueError("action='plan' requires path and a non-empty actions list.")
         if detail not in ("compact", "full"):
             raise ValueError("detail must be compact or full.")
-        begun = _impl_project_edit_impl("begin", path=path)
+        begun = _impl_project_edit_impl("begin", path=path, owner_scope=owner_scope)
         txid = begun["transaction_id"]
         try:
-            applied = _impl_project_edit_impl("apply", transaction_id=txid, actions=actions, detail=detail)
+            applied = _impl_project_edit_impl("apply", transaction_id=txid, actions=actions, detail=detail, owner_scope=owner_scope)
             if applied.get("status") != "staged":
-                _impl_project_edit_impl("rollback", transaction_id=txid)
+                _impl_project_edit_impl("rollback", transaction_id=txid, owner_scope=owner_scope)
                 return {"status": "plan_failed", "transaction_id": txid, "apply": applied}
-            preview = _impl_project_edit_impl("preview", transaction_id=txid)
+            preview = _impl_project_edit_impl("preview", transaction_id=txid, owner_scope=owner_scope)
             if commit:
-                committed = _impl_project_edit_impl("commit", transaction_id=txid, allow_invalid=allow_invalid, tests=tests, engine=engine)
+                committed = _impl_project_edit_impl("commit", transaction_id=txid, allow_invalid=allow_invalid, tests=tests, engine=engine, owner_scope=owner_scope)
                 return {"status": "committed", "transaction_id": txid, "apply": applied, "preview": preview, "commit": committed}
             return {"status": "ready_to_commit", "transaction_id": txid, "apply": applied, "preview": preview, "note": "Review the preview, then call project_edit(action='commit', transaction_id=...) or rollback."}
         except Exception:
             with _EDIT_SESSIONS_LOCK:
                 still_open = txid in _EDIT_SESSIONS
             if still_open:
-                _impl_project_edit_impl("rollback", transaction_id=txid)
+                _impl_project_edit_impl("rollback", transaction_id=txid, owner_scope=owner_scope)
             raise
     if action == "begin":
         if not path:
@@ -8288,26 +10680,70 @@ def _impl_project_edit_impl(
         source = ensure_file_path(path)
         if not source.is_file():
             raise FileNotFoundError(source)
-        work_dir = tempfile.mkdtemp(prefix="scratch-mcp-edit-")
-        staged = pathlib.Path(work_dir) / source.name
-        shutil.copy2(source, staged)
-        txid = transaction_id or gen_id(12)
-        session = {
-            "transaction_id": txid, "original_path": str(source.resolve()), "staged_path": str(staged),
-            "work_dir": work_dir, "base_fingerprint": _project_fingerprint(str(source)),
-            "created": time.time(), "updated": time.time(), "applied": [], "lock": threading.RLock(),
-        }
-        with _EDIT_SESSIONS_LOCK:
-            if txid in _EDIT_SESSIONS:
-                _edit_cleanup(session)
-                raise ValueError(f"transaction_id '{txid}' already exists.")
-            _EDIT_SESSIONS[txid] = session
-        _, archive, idx, _ = _get_project_index(str(staged))
-        return {"transaction_id": txid, "status": "open", "base_fingerprint": session["base_fingerprint"], "project": pathlib.Path(path).name, "counts": idx["counts"], "archive_bytes": archive["file_size"]}
+        # Stage beside the authorized source project so strict workspace mode
+        # also authorizes every intermediate read/write in this transaction.
+        if _create_temporary_directory_in_directory is None:
+            raise RuntimeError(
+                "Safe transaction staging requires a POSIX descriptor-relative or native Windows directory-creation backend."
+            )
+        work_dir, work_dir_anchor = _create_temporary_directory_in_directory(
+            source.parent, prefix=".scratch-mcp-edit-"
+        )
+        try:
+            staged = pathlib.Path(work_dir) / source.name
+            if _exclusive_output_file is not None:
+                with _authorized_input_stream(source) as source_stream:
+                    with _exclusive_output_file(
+                        staged, create_parents=False
+                    ) as staged_stream:
+                        shutil.copyfileobj(
+                            source_stream, staged_stream, 1024 * 1024
+                        )
+            else:
+                # Frozen v4 fallback when the v5 path helpers are unavailable.
+                shutil.copy2(source, staged)
+            base_fingerprint = _project_fingerprint(str(source))
+            # Finish all fallible initialization before publishing the session.
+            _, archive, idx, _ = _get_project_index(str(staged))
+            txid = transaction_id or gen_id(12)
+            session = {
+                "transaction_id": txid, "original_path": str(source.resolve()), "staged_path": str(staged),
+                "work_dir": work_dir, "work_dir_anchor": work_dir_anchor,
+                "base_fingerprint": base_fingerprint,
+                "created": time.time(), "updated": time.time(), "applied": [], "owner_scope": owner_scope, "lock": threading.RLock(),
+            }
+            with _EDIT_SESSIONS_LOCK:
+                if txid in _EDIT_SESSIONS:
+                    raise ValueError(f"transaction_id '{txid}' already exists.")
+                _EDIT_SESSIONS[txid] = session
+            return {"transaction_id": txid, "status": "open", "base_fingerprint": base_fingerprint, "project": source.name, "counts": idx["counts"], "archive_bytes": archive["file_size"]}
+        except Exception as exc:
+            # Covers copy, fingerprint, index, and duplicate-ID failures.
+            try:
+                _edit_cleanup({
+                    "work_dir": work_dir,
+                    "work_dir_anchor": work_dir_anchor,
+                })
+            except Exception as cleanup_error:
+                # Initialization itself failed; no session exists to retry later.
+                # Report the cleanup failure without hiding the original exception.
+                try:
+                    work_dir_anchor.close()
+                except Exception:
+                    pass
+                if hasattr(exc, "add_note"):
+                    exc.add_note(
+                        f"Transaction staging cleanup also failed: {cleanup_error}"
+                    )
+                LOG.error(
+                    "Transaction initialization failed and staging cleanup was incomplete: %s",
+                    cleanup_error, exc_info=True,
+                )
+            raise
 
     if not transaction_id:
         raise ValueError("transaction_id is required for this action.")
-    session = _edit_get(transaction_id)
+    session = _edit_get(transaction_id, owner_scope=owner_scope)
     staged_path = session["staged_path"]
     original_path = session["original_path"]
     if action == "apply":
@@ -8321,7 +10757,15 @@ def _impl_project_edit_impl(
         # A batch is all-or-nothing. Preserve the previous staged state when
         # any operation fails, so the AI never has to reason about partial edits.
         snapshot = pathlib.Path(session["work_dir"]) / f"batch-{gen_id(8)}.snapshot"
-        shutil.copy2(staged_path, snapshot)
+        if _exclusive_output_file is not None:
+            with _authorized_input_stream(staged_path) as previous_state:
+                with _exclusive_output_file(
+                    snapshot, create_parents=False
+                ) as snapshot_stream:
+                    shutil.copyfileobj(previous_state, snapshot_stream, 1024 * 1024)
+        else:
+            # Frozen v4 fallback when the v5 path helpers are unavailable.
+            shutil.copy2(staged_path, snapshot)
         applied_before = list(session["applied"])
         try:
             for i, item in enumerate(actions):
@@ -8330,12 +10774,21 @@ def _impl_project_edit_impl(
                 session["applied"].append({"op": item.get("op"), "params": item.get("params") or {}})
         except Exception as exc:
             results.append({"index": len(results), "op": (actions[len(results)].get("op") if len(results) < len(actions) else None), "ok": False, "error": str(exc)})
-            os.replace(snapshot, staged_path)
+            with _authorized_input_stream(snapshot) as snapshot_stream:
+                if _atomic_output_file_in_directory is not None:
+                    with _atomic_output_file_in_directory(
+                        session["work_dir"], pathlib.Path(staged_path).name
+                    ) as staged_stream:
+                        shutil.copyfileobj(snapshot_stream, staged_stream, 1024 * 1024)
+                else:
+                    with _atomic_output_stream(staged_path) as staged_stream:
+                        shutil.copyfileobj(snapshot_stream, staged_stream, 1024 * 1024)
+            _unlink_transaction_child(session["work_dir"], snapshot.name)
             session["applied"] = applied_before
             _invalidate_project_cache(staged_path)
             return {"transaction_id": transaction_id, "status": "apply_failed", "rolled_back_batch": True, "results": results, "applied_count": len(session["applied"]), "note": "The entire failed batch was reverted; earlier transaction batches remain staged."}
         else:
-            snapshot.unlink(missing_ok=True)
+            _unlink_transaction_child(session["work_dir"], snapshot.name)
         validation = validate_project(staged_path)
         return {"transaction_id": transaction_id, "status": "staged", "applied_count": len(session["applied"]), "results": results, "validation": {"ok": validation["ok"], "errors": validation["errors"][:20], "warnings": validation["warnings"][:20]}}
     if action == "preview":
@@ -8350,9 +10803,6 @@ def _impl_project_edit_impl(
         _, _, idx, _ = _get_project_index(staged_path)
         return {"transaction_id": transaction_id, "status": "preview", "applied_count": len(session["applied"]), "validation": {"ok": validation["ok"], "errors": validation["errors"][:30], "warnings": validation["warnings"][:30]}, "diff_summary": diff_summary, "changes": difference_titles, "counts": idx["counts"]}
     if action == "commit":
-        current = _project_fingerprint(original_path)
-        if current != session["base_fingerprint"]:
-            raise RuntimeError("Original project changed after edit_begin; commit refused to prevent overwriting newer work. Roll back and restart from the latest file.")
         validation = validate_project(staged_path)
         if not validation["ok"] and not allow_invalid:
             raise ValueError(f"Commit refused: staged project has {len(validation['errors'])} validation error(s). Preview or repair it, or set allow_invalid=true only when intentional.")
@@ -8362,11 +10812,29 @@ def _impl_project_edit_impl(
             if not test_result.get("passed"):
                 raise ValueError("Commit refused: supplied regression tests failed. The transaction remains open for repair.")
         data, assets = ProjectStore.load(staged_path)
-        saved = ProjectStore.save_atomic(original_path, data, assets, create_backup=True)
-        _edit_cleanup(session)
-        with _EDIT_SESSIONS_LOCK:
-            _EDIT_SESSIONS.pop(transaction_id, None)
-        return {"transaction_id": transaction_id, "status": "committed", "validation": {"ok": validation["ok"], "warnings": validation["warnings"][:20]}, "test_result": test_result, "saved": saved}
+        # The optimistic check and the final replacement must be one critical
+        # section. Direct ProjectStore writes use this same per-project lock.
+        with _project_sync_lock(original_path):
+            current = _project_fingerprint(original_path)
+            if current != session["base_fingerprint"]:
+                raise RuntimeError("Original project changed after edit_begin; commit refused to prevent overwriting newer work. Roll back and restart from the latest file.")
+            saved = ProjectStore.save_atomic(original_path, data, assets, create_backup=True)
+        cleanup_result = {"ok": True}
+        try:
+            _edit_cleanup(session)
+        except Exception as cleanup_error:
+            cleanup_result = {"ok": False, "error": str(cleanup_error)}
+            session["cleanup_error"] = str(cleanup_error)
+            session["finalized"] = "committed"
+            session["updated"] = 0
+            LOG.warning(
+                "Transaction %s committed, but staging cleanup is pending: %s",
+                transaction_id, cleanup_error, exc_info=True,
+            )
+        else:
+            with _EDIT_SESSIONS_LOCK:
+                _EDIT_SESSIONS.pop(transaction_id, None)
+        return {"transaction_id": transaction_id, "status": "committed", "validation": {"ok": validation["ok"], "warnings": validation["warnings"][:20]}, "test_result": test_result, "saved": saved, "cleanup": cleanup_result}
     if action == "rollback":
         _edit_cleanup(session)
         with _EDIT_SESSIONS_LOCK:
@@ -8385,16 +10853,19 @@ def _impl_project_edit(
     engine: str = "builtin",
     detail: str = "compact",
     commit: bool = False,
+    owner_scope: str = "local",
 ) -> dict[str, Any]:
-    """Serialize operations on the same transaction while allowing other transactions to proceed."""
+    """Serialize operations on the same transaction while enforcing owner scope."""
     if str(action).lower() != "begin" and transaction_id:
         with _EDIT_SESSIONS_LOCK:
             current = _EDIT_SESSIONS.get(transaction_id)
+            if current is not None and current.get("owner_scope", "local") != owner_scope:
+                raise ValueError("Unknown or expired transaction_id. Start with project_edit(action='begin').")
             tx_lock = current.get("lock") if current else None
         if tx_lock is not None:
             with tx_lock:
-                return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit)
-    return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit)
+                return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit, owner_scope)
+    return _impl_project_edit_impl(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit, owner_scope)
 
 
 # ---------------------------------------------------------------------------
@@ -8699,14 +11170,15 @@ def _create_mcp_server() -> tuple[Any, str]:
             ) from exc
 
 
-def build_server() -> Any:
+def build_server(transport: str = "stdio") -> Any:
     mcp, sdk_mode = _create_mcp_server()
     LOG.info("Initialized %s v%s using %s", SERVER_NAME, SERVER_VERSION, sdk_mode)
 
     @mcp.tool()
-    def server_status() -> dict[str, Any]:
+    def server_status(*, ctx: MCPContext) -> dict[str, Any]:
         """Return server version, standalone mode, VM engine state, and installed CLIs."""
-        return _impl_server_status()
+        owner = _request_owner_scope(ctx, transport=transport)
+        return _impl_server_status(_get_optional_active_runtime_session(owner))
 
     @mcp.tool()
     def project_create(
@@ -8840,9 +11312,14 @@ def build_server() -> Any:
         path: Optional[str] = None,
         use_live_vm: bool = False,
         output_svg: Optional[str] = None,
+        *,
+        ctx: MCPContext,
     ) -> dict[str, Any]:
         """Pure-Python 480x360 Stage snapshot renderer (no Node/Playwright required). Renders backdrop, pen strokes, sprites, ghost opacity, speech bubbles, and monitors as SVG."""
-        return _impl_stage_render_svg(path, use_live_vm, output_svg)
+        if not use_live_vm:
+            return _impl_stage_render_svg(path, False, output_svg)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            return _impl_stage_render_svg(path, True, output_svg)
 
     @mcp.tool()
     def asset_extract(
@@ -9087,16 +11564,30 @@ def build_server() -> Any:
         include_penguinmod: bool = False,
         include_packager: bool = True,
         include_scaffolding: bool = False,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Generate the Node.js TurboWarp/PenguinMod VM sidecar & package.json, and optionally run `npm install`."""
-        if runtime_dir:
-            NODE_SIDECAR.runtime_dir = ensure_file_path(runtime_dir)
-        return NODE_SIDECAR.setup(
-            install=install,
-            include_penguinmod=include_penguinmod,
-            include_packager=include_packager,
-            include_scaffolding=include_scaffolding,
-        )
+        with _runtime_session_context(ctx, transport=transport, setup_session=True) as _runtime_session:
+            if runtime_dir:
+                configured_runtime = ensure_file_path(runtime_dir)
+                with _RUNTIME_SESSIONS_LOCK:
+                    active_project_sessions = [
+                        session for (owner, project), session in _RUNTIME_SESSIONS.items()
+                        if owner == _runtime_session.owner_scope and project is not None
+                    ]
+                    if active_project_sessions:
+                        raise RuntimeError(
+                            "Cannot change runtime_dir while project VM sessions are active for this client."
+                        )
+                    _RUNTIME_DIRS_BY_OWNER[_runtime_session.owner_scope] = str(configured_runtime)
+                NODE_SIDECAR.runtime_dir = configured_runtime
+                NODE_SIDECAR._runtime_dir_is_host_default = False
+            return NODE_SIDECAR.setup(
+                install=install,
+                include_penguinmod=include_penguinmod,
+                include_packager=include_packager,
+                include_scaffolding=include_scaffolding,
+            )
 
     @mcp.tool()
     def vm_load(
@@ -9104,51 +11595,85 @@ def build_server() -> Any:
         engine: str = "auto",
         allow_remote_extensions: bool = False,
         allowed_extension_urls: Optional[list[str]] = None,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Load an .sb3/.pmp into the VM. engine: 'auto' (Node if ready, else built-in), 'builtin', 'turbowarp', or 'penguinmod'."""
-        global ACTIVE_VM_ENGINE
-        use_engine = engine
-        if engine == "auto":
-            use_engine = "turbowarp" if NODE_SIDECAR.is_ready() else "builtin"
-        if use_engine == "builtin":
-            ACTIVE_VM_ENGINE = "builtin"
-            return BUILTIN_VM.load(path)
-        ACTIVE_VM_ENGINE = use_engine
-        validated_urls = allowed_extension_urls or []
-        if _validate_extension_url is not None:
-            validated_urls = [_validate_extension_url(url) for url in validated_urls]
-        return NODE_SIDECAR.call("load", {
-            "path": str(ensure_file_path(path)),
-            "engine": use_engine,
-            "allowRemoteExtensions": allow_remote_extensions,
-            "allowedExtensionUrls": validated_urls,
-        })
+        with _runtime_session_context(ctx, transport=transport, project_path=path, activate=True) as _runtime_session:
+            use_engine = engine
+            if engine == "auto":
+                use_engine = "turbowarp" if NODE_SIDECAR.is_ready() else "builtin"
+            if use_engine == "builtin":
+                _set_active_vm_engine("builtin")
+                return BUILTIN_VM.load(path)
+            _set_active_vm_engine(use_engine)
+            project_path = ensure_file_path(path)
+            project_data, _, _ = _load_project_json_cached(str(project_path))
+            trusted_urls = _node_vm_extension_load_plan(
+                project_data,
+                requested_urls=allowed_extension_urls,
+                enable_remote=allow_remote_extensions,
+            )
+            if trusted_urls and os.environ.get(
+                "SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER", ""
+            ).strip() != "1":
+                raise PermissionError(
+                    "Persistent Node VM remote Scratch extensions remain disabled until "
+                    "the pinned worker integration tests pass on the current head. "
+                    "After validation, a host administrator may explicitly set "
+                    "SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER=1."
+                )
+            if trusted_urls and use_engine == "penguinmod":
+                raise PermissionError(
+                    "PenguinMod Node VM remote custom extensions remain disabled: "
+                    "its URL rewriting, hash verification, and worker/iframe dispatch "
+                    "pipeline requires a separate engine-specific bridge."
+                )
+            if trusted_urls and use_engine != "turbowarp":
+                raise PermissionError(
+                    "Connection-pinned remote custom extensions are currently supported "
+                    "only by the Scratch VM-backed TurboWarp Node engine."
+                )
+            if trusted_urls and _resolve_extension_host_addresses is None:
+                raise RuntimeError(
+                    "Connection-time DNS pinning is unavailable; refusing to load remote "
+                    "custom extensions in the persistent Node VM."
+                )
+            pinned_extension_hosts = (
+                _resolve_extension_host_addresses(trusted_urls) if trusted_urls else {}
+            )
+            return NODE_SIDECAR.call("load", {
+                "path": str(project_path),
+                "engine": use_engine,
+                "allowedExtensionUrls": trusted_urls,
+                "allowedExtensionHosts": pinned_extension_hosts,
+            })
 
     @mcp.tool()
-    def vm_control(action: str, frames: int = 1) -> dict[str, Any]:
+    def vm_control(action: str, frames: int = 1, *, ctx: MCPContext) -> dict[str, Any]:
         """Control VM execution. action: 'green_flag', 'stop_all', 'reset', or 'step'."""
-        if ACTIVE_VM_ENGINE == "builtin":
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                if action == "green_flag":
+                    started = BUILTIN_VM.green_flag()
+                    return {"started_threads": started, **BUILTIN_VM.inspect("summary")}
+                if action == "stop_all":
+                    BUILTIN_VM.stop_all()
+                    return BUILTIN_VM.inspect("summary")
+                if action == "reset":
+                    BUILTIN_VM.reset()
+                    return BUILTIN_VM.inspect("summary")
+                if action == "step":
+                    return BUILTIN_VM.step(frames=frames)
+                raise ValueError(f"Unknown vm_control action: {action}")
             if action == "green_flag":
-                started = BUILTIN_VM.green_flag()
-                return {"started_threads": started, **BUILTIN_VM.inspect("summary")}
+                return NODE_SIDECAR.call("greenFlag")
             if action == "stop_all":
-                BUILTIN_VM.stop_all()
-                return BUILTIN_VM.inspect("summary")
-            if action == "reset":
-                BUILTIN_VM.reset()
-                return BUILTIN_VM.inspect("summary")
+                return NODE_SIDECAR.call("stopAll")
             if action == "step":
-                return BUILTIN_VM.step(frames=frames)
+                return NODE_SIDECAR.call("step", {"frames": frames})
+            if action == "reset":
+                return NODE_SIDECAR.call("stopAll")
             raise ValueError(f"Unknown vm_control action: {action}")
-        if action == "green_flag":
-            return NODE_SIDECAR.call("greenFlag")
-        if action == "stop_all":
-            return NODE_SIDECAR.call("stopAll")
-        if action == "step":
-            return NODE_SIDECAR.call("step", {"frames": frames})
-        if action == "reset":
-            return NODE_SIDECAR.call("stopAll")
-        raise ValueError(f"Unknown vm_control action: {action}")
 
     @mcp.tool()
     def vm_input(
@@ -9159,41 +11684,43 @@ def build_server() -> Any:
         target_name: Optional[str] = None,
         message: Optional[str] = None,
         text: Optional[str] = None,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Inject user input: key_down, key_up, mouse_move, mouse_down, mouse_up, click_target, broadcast, or answer."""
-        if ACTIVE_VM_ENGINE == "builtin":
-            if action == "key_down" and key:
-                BUILTIN_VM.key_down(key)
-            elif action == "key_up" and key:
-                BUILTIN_VM.keys_down.discard(key.lower())
-            elif action == "mouse_move":
-                BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y = x, y
-            elif action == "mouse_down":
-                BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, True
-            elif action == "mouse_up":
-                BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, False
-            elif action == "click_target" and target_name:
-                BUILTIN_VM.click_target(target_name)
-            elif action == "broadcast" and message is not None:
-                BUILTIN_VM.broadcast(message)
-            elif action == "answer" and text is not None:
-                BUILTIN_VM.answer_ask(text)
-            else:
-                raise ValueError(f"Invalid input action/params: {action}")
-            return BUILTIN_VM.inspect("summary")
-        node_map = {
-            "key_down": ("keyDown", {"key": key}),
-            "key_up": ("keyUp", {"key": key}),
-            "mouse_move": ("mouseMove", {"x": x, "y": y}),
-            "mouse_down": ("mouseDown", {"x": x, "y": y}),
-            "mouse_up": ("mouseUp", {"x": x, "y": y}),
-            "broadcast": ("broadcast", {"message": message}),
-            "answer": ("answer", {"text": text}),
-        }
-        if action not in node_map:
-            raise ValueError(f"Unknown vm_input action: {action}")
-        na, extra = node_map[action]
-        return NODE_SIDECAR.call("input", {"action": na, **extra})
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                if action == "key_down" and key:
+                    BUILTIN_VM.key_down(key)
+                elif action == "key_up" and key:
+                    BUILTIN_VM.keys_down.discard(key.lower())
+                elif action == "mouse_move":
+                    BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y = x, y
+                elif action == "mouse_down":
+                    BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, True
+                elif action == "mouse_up":
+                    BUILTIN_VM.mouse_x, BUILTIN_VM.mouse_y, BUILTIN_VM.mouse_down = x, y, False
+                elif action == "click_target" and target_name:
+                    BUILTIN_VM.click_target(target_name)
+                elif action == "broadcast" and message is not None:
+                    BUILTIN_VM.broadcast(message)
+                elif action == "answer" and text is not None:
+                    BUILTIN_VM.answer_ask(text)
+                else:
+                    raise ValueError(f"Invalid input action/params: {action}")
+                return BUILTIN_VM.inspect("summary")
+            node_map = {
+                "key_down": ("keyDown", {"key": key}),
+                "key_up": ("keyUp", {"key": key}),
+                "mouse_move": ("mouseMove", {"x": x, "y": y}),
+                "mouse_down": ("mouseDown", {"x": x, "y": y}),
+                "mouse_up": ("mouseUp", {"x": x, "y": y}),
+                "broadcast": ("broadcast", {"message": message}),
+                "answer": ("answer", {"text": text}),
+            }
+            if action not in node_map:
+                raise ValueError(f"Unknown vm_input action: {action}")
+            na, extra = node_map[action]
+            return NODE_SIDECAR.call("input", {"action": na, **extra})
 
     @mcp.tool()
     def vm_run_until(
@@ -9202,37 +11729,40 @@ def build_server() -> Any:
         var_name: Optional[str] = None,
         expected_value: Any = None,
         max_frames: int = 300,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Step frames until a condition triggers: 'threads_idle', 'var_equals', or 'broadcast_seen'."""
-        if ACTIVE_VM_ENGINE == "builtin":
-            if condition_type == "threads_idle":
-                return BUILTIN_VM.run_until(lambda s: s["activeThreads"] == 0, max_frames=max_frames)
-            if condition_type == "var_equals":
-                return BUILTIN_VM.run_until(
-                    lambda s: str((s["variables"].get(target_name) or {}).get(var_name or "")) == str(expected_value),
-                    max_frames=max_frames,
-                )
-            if condition_type == "broadcast_seen":
-                return BUILTIN_VM.run_until(lambda s: str(expected_value) in s["recentBroadcasts"], max_frames=max_frames)
-            raise ValueError(f"Unknown condition_type: {condition_type}")
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                if condition_type == "threads_idle":
+                    return BUILTIN_VM.run_until(lambda s: s["activeThreads"] == 0, max_frames=max_frames)
+                if condition_type == "var_equals":
+                    return BUILTIN_VM.run_until(
+                        lambda s: str((s["variables"].get(target_name) or {}).get(var_name or "")) == str(expected_value),
+                        max_frames=max_frames,
+                    )
+                if condition_type == "broadcast_seen":
+                    return BUILTIN_VM.run_until(lambda s: str(expected_value) in s["recentBroadcasts"], max_frames=max_frames)
+                raise ValueError(f"Unknown condition_type: {condition_type}")
 
-        # Node sidecar loop
-        for i in range(1, max_frames + 1):
-            snap = NODE_SIDECAR.call("step", {"frames": 1, "what": "all"})
-            if condition_type == "threads_idle" and snap.get("activeThreads") == 0:
-                return {"hit": True, "frames": i, "state": snap}
-            if condition_type == "var_equals":
-                t = next((x for x in snap.get("targets", []) if x.get("isOriginal") and x.get("name") == target_name), None)
-                if t and str((t.get("variables") or {}).get(var_name or "")) == str(expected_value):
+            # Node sidecar loop
+            for i in range(1, max_frames + 1):
+                snap = NODE_SIDECAR.call("step", {"frames": 1, "what": "all"})
+                if condition_type == "threads_idle" and snap.get("activeThreads") == 0:
                     return {"hit": True, "frames": i, "state": snap}
-        return {"hit": False, "frames": max_frames, "state": NODE_SIDECAR.call("inspect", {"what": "all"})}
+                if condition_type == "var_equals":
+                    t = next((x for x in snap.get("targets", []) if x.get("isOriginal") and x.get("name") == target_name), None)
+                    if t and str((t.get("variables") or {}).get(var_name or "")) == str(expected_value):
+                        return {"hit": True, "frames": i, "state": snap}
+            return {"hit": False, "frames": max_frames, "state": NODE_SIDECAR.call("inspect", {"what": "all"})}
 
     @mcp.tool()
-    def vm_profile(top_n: int = 30, reset: bool = False) -> dict[str, Any]:
+    def vm_profile(top_n: int = 30, reset: bool = False, *, ctx: MCPContext) -> dict[str, Any]:
         """Report bounded opcode/block execution counts and static block coverage for the built-in VM; optional reset clears counters after the report."""
-        if ACTIVE_VM_ENGINE != "builtin":
-            raise RuntimeError("vm_profile instrumentation currently applies to the built-in VM. Use the real VM's own profiling tools for engine-specific timing.")
-        return _impl_vm_profile(top_n, reset)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE != "builtin":
+                raise RuntimeError("vm_profile instrumentation currently applies to the built-in VM. Use the real VM's own profiling tools for engine-specific timing.")
+            return _impl_vm_profile(top_n, reset)
 
     @mcp.tool()
     def vm_watch(
@@ -9243,85 +11773,99 @@ def build_server() -> Any:
         expected_value: Any = None,
         max_frames: int = 300,
         engine: str = "active",
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Watch one variable, list, or sprite property until it changes or matches a condition; returns only before/after values and a compact VM summary."""
-        return _impl_vm_watch(kind, target_name, name, condition, expected_value, max_frames, engine)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            return _impl_vm_watch(kind, target_name, name, condition, expected_value, max_frames, engine)
 
     @mcp.tool()
-    def vm_debug(action: str, block_ids: Optional[list[str]] = None, max_frames: int = 300) -> dict[str, Any]:
+    def vm_debug(action: str, block_ids: Optional[list[str]] = None, max_frames: int = 300, *, ctx: MCPContext) -> dict[str, Any]:
         """Built-in VM debugger: set_breakpoints, clear_breakpoints, continue, frame_step, or inspect. Breakpoints pause before a block executes."""
-        if ACTIVE_VM_ENGINE != "builtin":
-            raise RuntimeError("vm_debug breakpoints are currently supported by the built-in VM only. Use vm_inspect/vm_control with the real Node VM.")
-        if BUILTIN_VM.project_data is None:
-            raise RuntimeError("Load a project with vm_load before debugging.")
-        if action == "set_breakpoints":
-            wanted = {str(x) for x in (block_ids or [])}
-            known = {str(bid) for target in BUILTIN_VM.targets for bid in (target.template.get("blocks") or {})}
-            missing = sorted(wanted - known)
-            if missing:
-                raise ValueError(f"Unknown block id(s): {missing[:20]}")
-            BUILTIN_VM.breakpoints = wanted
-            return {"action": action, "breakpoints": sorted(wanted), **BUILTIN_VM.inspect("threads")}
-        if action == "clear_breakpoints":
-            BUILTIN_VM.breakpoints.clear()
-            BUILTIN_VM._breakpoint_skip_once.clear()
-            return {"action": action, **BUILTIN_VM.inspect("threads")}
-        if action == "frame_step":
-            return {"action": action, **BUILTIN_VM.step(1), "debug": BUILTIN_VM.inspect("threads")}
-        if action == "continue":
-            resumed = []
-            for thread in BUILTIN_VM.threads:
-                if thread.status == "paused":
-                    current = thread.frames[-1][0] if thread.frames else None
-                    if current:
-                        BUILTIN_VM._breakpoint_skip_once.add((thread.id, str(current)))
-                    thread.status = "running"
-                    resumed.append(thread.id)
-            limit = max(1, min(int(max_frames), 10000))
-            for frame in range(1, limit + 1):
-                BUILTIN_VM.step(1)
-                paused = [t for t in BUILTIN_VM.threads if t.status == "paused"]
-                if paused or not BUILTIN_VM.threads:
-                    return {"action": action, "resumed_threads": resumed, "frames_advanced": frame, "stop_reason": "breakpoint" if paused else "idle", **BUILTIN_VM.inspect("threads")}
-            return {"action": action, "resumed_threads": resumed, "frames_advanced": limit, "stop_reason": "frame_limit", **BUILTIN_VM.inspect("threads")}
-        if action == "inspect":
-            return {"action": action, **BUILTIN_VM.inspect("threads")}
-        raise ValueError("action must be set_breakpoints, clear_breakpoints, continue, frame_step, or inspect.")
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE != "builtin":
+                raise RuntimeError("vm_debug breakpoints are currently supported by the built-in VM only. Use vm_inspect/vm_control with the real Node VM.")
+            if BUILTIN_VM.project_data is None:
+                raise RuntimeError("Load a project with vm_load before debugging.")
+            if action == "set_breakpoints":
+                wanted = {str(x) for x in (block_ids or [])}
+                known = {str(bid) for target in BUILTIN_VM.targets for bid in (target.template.get("blocks") or {})}
+                missing = sorted(wanted - known)
+                if missing:
+                    raise ValueError(f"Unknown block id(s): {missing[:20]}")
+                BUILTIN_VM.breakpoints = wanted
+                return {"action": action, "breakpoints": sorted(wanted), **BUILTIN_VM.inspect("threads")}
+            if action == "clear_breakpoints":
+                BUILTIN_VM.breakpoints.clear()
+                BUILTIN_VM._breakpoint_skip_once.clear()
+                return {"action": action, **BUILTIN_VM.inspect("threads")}
+            if action == "frame_step":
+                return {"action": action, **BUILTIN_VM.step(1), "debug": BUILTIN_VM.inspect("threads")}
+            if action == "continue":
+                resumed = []
+                for thread in BUILTIN_VM.threads:
+                    if thread.status == "paused":
+                        current = thread.frames[-1][0] if thread.frames else None
+                        if current:
+                            BUILTIN_VM._breakpoint_skip_once.add((thread.id, str(current)))
+                        thread.status = "running"
+                        resumed.append(thread.id)
+                limit = max(1, min(int(max_frames), 10000))
+                for frame in range(1, limit + 1):
+                    BUILTIN_VM.step(1)
+                    paused = [t for t in BUILTIN_VM.threads if t.status == "paused"]
+                    if paused or not BUILTIN_VM.threads:
+                        return {"action": action, "resumed_threads": resumed, "frames_advanced": frame, "stop_reason": "breakpoint" if paused else "idle", **BUILTIN_VM.inspect("threads")}
+                return {"action": action, "resumed_threads": resumed, "frames_advanced": limit, "stop_reason": "frame_limit", **BUILTIN_VM.inspect("threads")}
+            if action == "inspect":
+                return {"action": action, **BUILTIN_VM.inspect("threads")}
+            raise ValueError("action must be set_breakpoints, clear_breakpoints, continue, frame_step, or inspect.")
 
     @mcp.tool()
-    def vm_inspect(what: str = "all") -> dict[str, Any]:
+    def vm_inspect(what: str = "all", *, ctx: MCPContext) -> dict[str, Any]:
         """Inspect live VM state: 'summary', 'targets', 'variables', 'lists', 'threads', or 'all'."""
-        if ACTIVE_VM_ENGINE == "builtin":
-            return BUILTIN_VM.inspect(what)
-        return NODE_SIDECAR.call("inspect", {"what": what})
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE == "builtin":
+                return BUILTIN_VM.inspect(what)
+            return NODE_SIDECAR.call("inspect", {"what": what})
 
     @mcp.tool()
-    def vm_run_test(path: str, steps: list[dict[str, Any]], engine: str = "builtin") -> dict[str, Any]:
+    def vm_run_test(path: str, steps: list[dict[str, Any]], engine: str = "builtin", *, ctx: MCPContext) -> dict[str, Any]:
         """Run a declarative sequence of actions & assertions in one call (var, list_length, list_contains, prop, clone_count, threads_idle, broadcast_seen, log_contains)."""
-        return _impl_vm_run_test(path, steps, engine=engine)
+        with _runtime_session_context(ctx, transport=transport, project_path=path, activate=True) as _runtime_session:
+            return _impl_vm_run_test(path, steps, engine=engine)
 
     @mcp.tool()
-    def vm_screenshot(path: str, output_png: str, frames: int = 5, allow_remote_extensions: bool = False) -> dict[str, Any]:
+    def vm_screenshot(path: str, output_png: str, frames: int = 5, allow_remote_extensions: bool = False, *, ctx: MCPContext) -> dict[str, Any]:
         """Render the project stage via @turbowarp/scaffolding in headless Playwright Chromium and save a PNG screenshot."""
-        project_data, _, _ = _load_project_json_cached(path)
-        project_extension_urls = list((project_data.get("extensionURLs") or {}).values())
-        allowed_urls = []
-        if allow_remote_extensions and _validate_extension_url is not None:
-            allowed_urls = [_validate_extension_url(url) for url in project_extension_urls]
-        return NODE_SIDECAR.call("screenshot", {
-            "path": str(ensure_file_path(path)),
-            "outputPath": str(ensure_file_path(output_png)),
-            "frames": frames,
-            "allowRemoteExtensions": allow_remote_extensions,
-            "allowedExtensionUrls": allowed_urls,
-        })
+        with _runtime_session_context(ctx, transport=transport, project_path=path) as _runtime_session:
+            project_path = ensure_file_path(path)
+            project_data, _, _ = _load_project_json_cached(str(project_path))
+            allowed_urls = _trusted_extension_urls_for_project(
+                project_data, enable_remote=allow_remote_extensions
+            )
+            if allowed_urls and _resolve_extension_host_addresses is None:
+                raise RuntimeError(
+                    "Connection-time extension DNS protection is unavailable; "
+                    "refusing to load trusted remote extensions in the screenshot browser."
+                )
+            allowed_hosts = _resolve_extension_host_addresses(allowed_urls) if allowed_urls else {}
+            return NODE_SIDECAR.call("screenshot", {
+                "path": str(project_path),
+                "outputPath": str(ensure_file_path(output_png)),
+                "frames": frames,
+                "allowRemoteExtensions": False,
+                "allowedExtensionUrls": allowed_urls,
+                "allowedExtensionHosts": allowed_hosts,
+            })
 
     @mcp.tool()
-    def vm_capture_svg(output_svg: Optional[str] = None) -> dict[str, Any]:
+    def vm_capture_svg(output_svg: Optional[str] = None, *, ctx: MCPContext) -> dict[str, Any]:
         """Capture the current live built-in VM stage frame (including pen strokes, bubbles, and monitors) as SVG."""
-        if ACTIVE_VM_ENGINE != "builtin":
-            raise RuntimeError("vm_capture_svg requires engine='builtin'. For the Node sidecar, use vm_screenshot.")
-        return _impl_stage_render_svg(use_live_vm=True, output_svg=output_svg)
+        with _runtime_session_context(ctx, transport=transport) as _runtime_session:
+            if ACTIVE_VM_ENGINE != "builtin":
+                raise RuntimeError("vm_capture_svg requires engine='builtin'. For the Node sidecar, use vm_screenshot.")
+            return _impl_stage_render_svg(use_live_vm=True, output_svg=output_svg)
 
     @mcp.tool()
     def vm_package(
@@ -9331,18 +11875,20 @@ def build_server() -> Any:
         turbo: bool = False,
         framerate: Optional[int] = None,
         title: Optional[str] = None,
+        *, ctx: MCPContext,
     ) -> dict[str, Any]:
         """Package an .sb3/.pmp into standalone HTML or ZIP via @turbowarp/packager in the Node.js sidecar."""
-        opts: dict[str, Any] = {"target": target, "turbo": turbo}
-        if framerate is not None:
-            opts["framerate"] = framerate
-        if title:
-            opts["title"] = title
-        return NODE_SIDECAR.call("package", {
-            "path": str(ensure_file_path(path)),
-            "outputPath": str(ensure_file_path(output_path)),
-            "options": opts,
-        })
+        with _runtime_session_context(ctx, transport=transport, project_path=path) as _runtime_session:
+            opts: dict[str, Any] = {"target": target, "turbo": turbo}
+            if framerate is not None:
+                opts["framerate"] = framerate
+            if title:
+                opts["title"] = title
+            return NODE_SIDECAR.call("package", {
+                "path": str(ensure_file_path(path)),
+                "outputPath": str(ensure_file_path(output_path)),
+                "options": opts,
+            })
 
     @mcp.tool()
     def costume_svg_edit(path: str, target: str, costume_name: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
@@ -9415,9 +11961,18 @@ def build_server() -> Any:
         engine: str = "builtin",
         detail: str = "compact",
         commit: bool = False,
+        *,
+        ctx: MCPContext,
     ) -> dict[str, Any]:
         """Transactional multi-edit: plan performs begin+atomic apply+preview in one call; then commit or rollback. commit=true on plan saves after validation/tests."""
-        return _impl_project_edit(action, path, transaction_id, actions, allow_invalid, tests, engine, detail, commit)
+        owner_scope = _request_owner_scope(ctx, transport=transport)
+        with _project_edit_runtime_context(
+            ctx, path=path, transaction_id=transaction_id, transport=transport
+        ):
+            return _impl_project_edit(
+                action, path, transaction_id, actions, allow_invalid,
+                tests, engine, detail, commit, owner_scope,
+            )
 
     @mcp.resource("scratch://guide/ai-workflow")
     def ai_workflow_guide() -> str:
@@ -9433,6 +11988,7 @@ def build_server() -> Any:
             "7) Use vm_watch for variable/list/property changes, vm_debug for built-in block breakpoints, and vm_profile for execution counts/visited-block coverage; verify timing, extensions, and rendering in the real runtime when available.\n"
             "Output controls: project_context.max_chars (default 12000, max 40000), max_items (max 200), include_code=false by default. Tokens are a length/4 estimate, not a tokenizer count.\n"
             "Safety: never enable unsandboxed extensions without explicit user approval; keep edits transactional; retain backups; do not treat static impact analysis as a proof of runtime behavior.\n"
+            "Node installs: npm ci lifecycle scripts are disabled by default. A server host can explicitly allow them by setting SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS=1 before launching the server; this is not an MCP argument. Disabled scripts may leave dependencies that require install-time build/download hooks incomplete. When enabled, package scripts execute with the server OS identity and are not sandboxed. Check vm_setup_sidecar result fields npm_lifecycle_scripts_enabled and npm_lifecycle_scripts_policy.\n"
         )
 
     @mcp.resource("scratch://guide/debugging")
@@ -9530,9 +12086,10 @@ def _registered_server_names(kind: str = "tool") -> list[str]:
     """Read the literal MCP registration block so discovery works without the MCP SDK installed."""
     source_path = pathlib.Path(__file__).resolve()
     source = source_path.read_text(encoding="utf-8")
-    start = source.find("def build_server()")
-    if start < 0:
+    match = re.search(r"(?m)^def build_server\s*\(", source)
+    if match is None:
         return []
+    start = match.start()
     end = source.find("\n    return mcp", start)
     if end < 0:
         end = len(source)
@@ -9586,14 +12143,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(uri)
         return 0
 
-    mcp = build_server()
+    mcp = build_server(transport="streamable-http" if args.http else "stdio")
     try:
         if args.http:
             mcp.run(transport="streamable-http")
         else:
             mcp.run()
     finally:
-        NODE_SIDECAR.close()
+        _close_all_runtime_sessions()
+        _DEFAULT_NODE_SIDECAR.close()
     return 0
 
 

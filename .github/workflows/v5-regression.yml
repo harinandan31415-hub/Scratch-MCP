@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - v5-foundation
+      - v5-next
     paths-ignore:
       - "README.md"
       - "docs/**"
@@ -11,11 +12,18 @@ on:
   pull_request:
     branches:
       - v5-foundation
+      - v5-next
     paths-ignore:
       - "README.md"
       - "docs/**"
       - "**/*.md"
   workflow_dispatch:
+    inputs:
+      run_runtime_dependency_compatibility:
+        description: "Run the networked install and sandboxed rebuild of pinned Scratch/PenguinMod/TurboWarp/Playwright dependencies."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -48,8 +56,10 @@ jobs:
               "src/scratch_mcp/security/paths.py",
               "src/scratch_mcp/security/archives.py",
               "src/scratch_mcp/security/urls.py",
+              "src/scratch_mcp/security/process.py",
               "tools/capture_v4_contracts.py",
               "tools/build_single_file.py",
+              "tools/test_runtime_dependency_setup.py",
               "tests/test_single_file_bundle.py",
               "tests/test_project_index.py",
               "tests/test_pseudocode.py",
@@ -60,8 +70,12 @@ jobs:
               "tests/test_archive_security.py",
               "tests/test_path_integration.py",
               "tests/test_sidecar_setup.py",
+              "tests/test_process_security.py",
               "tests/test_extension_urls.py",
-              "tests/test_sidecar_protocol.py"
+              "tests/test_extension_network_guard.py",
+              "tests/test_sidecar_protocol.py",
+              "tests/test_transaction_ownership.py",
+              "tests/test_mcp_runtime_integration.py"
             ];
             for (const file of files) {
               const response = await github.rest.repos.getContent({
@@ -103,10 +117,13 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install pinned MCP SDK for authenticated transport integration tests
+        run: python -m pip install "mcp==2.4.1"
+
       - name: Compile legacy and modular Python sources
         run: |
           python -m py_compile "Scratch MCP.py"
-          PYTHONPATH=src python -m py_compile src/scratch_mcp/__init__.py src/scratch_mcp/contracts.py src/scratch_mcp/project_index.py src/scratch_mcp/pseudocode.py src/scratch_mcp/semantic_diff.py src/scratch_mcp/similarity.py src/scratch_mcp/security/__init__.py src/scratch_mcp/security/paths.py src/scratch_mcp/security/archives.py src/scratch_mcp/security/urls.py tools/capture_v4_contracts.py tools/build_single_file.py tests/test_single_file_bundle.py tests/test_project_index.py tests/test_pseudocode.py tests/test_semantic_diff.py tests/test_similarity.py tests/test_contracts.py tests/test_path_policy.py tests/test_archive_security.py tests/test_path_integration.py tests/test_sidecar_setup.py tests/test_extension_urls.py tests/test_sidecar_protocol.py
+          PYTHONPATH=src python -m py_compile src/scratch_mcp/__init__.py src/scratch_mcp/contracts.py src/scratch_mcp/project_index.py src/scratch_mcp/pseudocode.py src/scratch_mcp/semantic_diff.py src/scratch_mcp/similarity.py src/scratch_mcp/security/__init__.py src/scratch_mcp/security/paths.py src/scratch_mcp/security/archives.py src/scratch_mcp/security/urls.py src/scratch_mcp/security/process.py tools/capture_v4_contracts.py tools/build_single_file.py tools/test_runtime_dependency_setup.py tests/test_single_file_bundle.py tests/test_project_index.py tests/test_pseudocode.py tests/test_semantic_diff.py tests/test_similarity.py tests/test_contracts.py tests/test_path_policy.py tests/test_archive_security.py tests/test_path_integration.py tests/test_sidecar_setup.py tests/test_process_security.py tests/test_extension_urls.py tests/test_extension_network_guard.py tests/test_sidecar_protocol.py tests/test_transaction_ownership.py tests/test_mcp_runtime_integration.py
 
       - name: Build deterministic portable single-file distribution
         run: |
@@ -129,7 +146,17 @@ jobs:
           cp /tmp/v4-tool-names.txt artifacts/v4-baseline/tool-names.txt
           cp /tmp/v4-resource-uris.txt artifacts/v4-baseline/resource-uris.txt
 
+      - name: Install bubblewrap and system Node.js/npm for live sandbox regression
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes bubblewrap nodejs npm
+          bwrap --version
+          /usr/bin/node --version
+          /usr/bin/npm --version
+
       - name: Test contract extraction and CLI stability
+        env:
+          SCRATCH_MCP_REQUIRE_LIVE_BWRAP: "1"
         run: PYTHONPATH=src python -m unittest discover -s tests -v
 
       - name: Run the existing v4 self-test
@@ -157,3 +184,143 @@ jobs:
           path: artifacts/v4-baseline/
           if-no-files-found: warn
           retention-days: 30
+
+  windows-path-security:
+    name: Native Windows filesystem security (Python 3.11)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: src
+    steps:
+      - name: Download exact Windows path sources from the triggered commit
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const files = [
+              "src/scratch_mcp/__init__.py",
+              "src/scratch_mcp/security/__init__.py",
+              "src/scratch_mcp/security/paths.py",
+              "src/scratch_mcp/security/archives.py",
+              "src/scratch_mcp/security/urls.py",
+              "src/scratch_mcp/security/process.py",
+              "tests/test_windows_path_security.py",
+              "tests/test_windows_appcontainer.py",
+              "tests/test_path_policy.py"
+            ];
+            for (const file of files) {
+              const response = await github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path: file,
+                ref: context.sha
+              });
+              const entry = response.data;
+              if (Array.isArray(entry) || entry.type !== "file" || !entry.content) {
+                throw new Error(`Expected a file with inline content: ${file}`);
+              }
+              const destination = path.join(process.env.GITHUB_WORKSPACE, file);
+              fs.mkdirSync(path.dirname(destination), { recursive: true });
+              fs.writeFileSync(destination, Buffer.from(entry.content, "base64"));
+              core.info(`Downloaded ${file} (${entry.size} bytes)`);
+            }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js for AppContainer process integration
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Compile Windows security implementation and tests
+        run: python -m py_compile src/scratch_mcp/security/paths.py src/scratch_mcp/security/process.py tests/test_windows_path_security.py tests/test_windows_appcontainer.py
+
+      - name: Run native Windows filesystem tests
+        run: python -m unittest discover -s tests -p "test_windows_path_security.py" -v
+
+      - name: Run Windows AppContainer process confinement test
+        run: python -m unittest discover -s tests -p "test_windows_appcontainer.py" -v
+
+      - name: Run shared path-policy tests on Windows
+        run: python -m unittest discover -s tests -p "test_path_policy.py" -v
+
+  runtime-dependency-compatibility:
+    name: Pinned Scratch / PenguinMod / TurboWarp / Playwright dependencies
+    if: github.event_name != 'workflow_dispatch' || inputs.run_runtime_dependency_compatibility == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SCRATCH_MCP_SCRATCH_VM_VERSION: "5.0.300"
+      SCRATCH_MCP_PENGUINMOD_VM_GIT_REF: "b57dd370602d2d7b800df7811f8144154e372141"
+      SCRATCH_MCP_LINKEDOM_VERSION: "0.18.15"
+      SCRATCH_MCP_PACKAGER_VERSION: "3.14.0"
+      SCRATCH_MCP_SCAFFOLDING_VERSION: "0.4.0"
+      SCRATCH_MCP_PLAYWRIGHT_VERSION: "1.66.1"
+      SCRATCH_MCP_ALLOW_NPM_LIFECYCLE_SCRIPTS: "1"
+      SCRATCH_MCP_NPM_LIFECYCLE_SANDBOX: "bubblewrap"
+    steps:
+      - name: Download exact source files from the triggered commit
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const files = [
+              "Scratch MCP.py",
+              "src/scratch_mcp/__init__.py",
+              "src/scratch_mcp/contracts.py",
+              "src/scratch_mcp/project_index.py",
+              "src/scratch_mcp/pseudocode.py",
+              "src/scratch_mcp/semantic_diff.py",
+              "src/scratch_mcp/similarity.py",
+              "src/scratch_mcp/security/__init__.py",
+              "src/scratch_mcp/security/paths.py",
+              "src/scratch_mcp/security/archives.py",
+              "src/scratch_mcp/security/urls.py",
+              "src/scratch_mcp/security/process.py",
+              "tests/test_sidecar_setup.py",
+              "tests/test_process_security.py",
+              "tools/test_runtime_dependency_setup.py"
+            ];
+            for (const file of files) {
+              const response = await github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path: file,
+                ref: context.sha
+              });
+              const entry = response.data;
+              if (Array.isArray(entry) || entry.type !== "file" || !entry.content) {
+                throw new Error(`Expected a file with inline content: ${file}`);
+              }
+              const destination = path.join(process.env.GITHUB_WORKSPACE, file);
+              fs.mkdirSync(path.dirname(destination), { recursive: true });
+              fs.writeFileSync(destination, Buffer.from(entry.content, "base64"));
+              core.info(`Downloaded ${file} (${entry.size} bytes)`);
+            }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install bubblewrap and system Node.js/npm beneath /usr
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes bubblewrap nodejs npm
+          bwrap --version
+          node --version
+          npm --version
+          NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+          test "$NODE_MAJOR" -ge 20
+
+      - name: Install pinned MCP SDK needed to import Scratch MCP
+        run: python -m pip install "mcp==2.4.1"
+
+      - name: Install and smoke-test the complete real dependency set
+        run: python tools/test_runtime_dependency_setup.py
