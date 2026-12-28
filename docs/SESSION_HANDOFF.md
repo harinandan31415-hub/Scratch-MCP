@@ -1,6 +1,20 @@
 # Session Handoff
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
+
+## Live status override — December 28, 2026
+
+This section supersedes older branch, HEAD, PR, and CI claims below wherever they differ. The detailed December 27 checkpoints are retained as historical engineering notes.
+
+- Live working branch: `v5-next`; latest project-code checkpoint before context-only documentation: `18194267d38f7969f02cfda739ae29289fa1a3bd46f86d80103b8a1d1868484e`.
+- Latest code commit: `security: retire partial Scratch extension loads on failure`.
+- PR #2 remains OPEN + DRAFT, base `v5-foundation`; do not merge or mark ready. `main` remains untouched.
+- Push run [52062995830](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062995830) and PR run [52062999965](https://github.com/harinandan31415-hub/Scratch-MCP/actions/runs/52062999965) failed before any job steps were recorded. All three jobs show no runner name, zero steps, and logs are unavailable. These attempts are inconclusive runner/queue failures: they do not validate the latest code, but they also do not establish a code-level test failure.
+- The recent code change cleans up a partially loaded VM and terminates tracked extension workers if project loading fails. The public remote Scratch extension worker bridge remains host-gated by `SCRATCH_MCP_ENABLE_PINNED_SCRATCH_VM_EXTENSION_WORKER=1`; do not remove the gate until the full current-head integration workflow passes.
+- PenguinMod remote custom extensions remain independently disabled. The frozen v4 contract remains 59 tools and 7 resources.
+- Next action: verify live `v5-next` and PR state, then obtain a complete current-head CI run when runners are available. Diagnose code only if actual test steps execute and fail.
+
+## Historical checkpoint details — December 27
 
 ## Product objective
 
